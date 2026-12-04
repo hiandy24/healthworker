@@ -340,9 +340,10 @@ it('session review oversized Chinese draft stays editable with input preserved b
   vi.stubGlobal('fetch', fetcher);
   mount(createElement(WorkoutEditorPage));
   fireEvent.click(await screen.findByRole('button', { name: '恢复本地草稿' }));
-  fireEvent.click(screen.getByRole('button', { name: '保存云端草稿' }));
+  // Avoid computing accessible names for hundreds of controls in this stress test.
+  fireEvent.click(screen.getByText('保存云端草稿').closest('button')!);
   await screen.findByText(/提交内容超过 512 KiB/);
-  expect(screen.queryByRole('button', { name: '重试原提交' })).toBeNull();
+  expect(screen.queryByText('重试原提交')).toBeNull();
   expect(
     fetcher.mock.calls.some(
       (c) => (c[1] as RequestInit | undefined)?.method === 'POST',

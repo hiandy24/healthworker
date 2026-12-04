@@ -101,6 +101,8 @@ export const metadataSchema = z
           'stats',
           'settings',
           'export',
+          'body-measurements',
+          'body-measurements:create',
           'exercises:create',
           'workouts:create',
         ]),

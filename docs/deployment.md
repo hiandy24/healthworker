@@ -1,13 +1,35 @@
 # 本地环境、恢复与生产部署
 
-## MCP 当前状态：9 工具与 ChatGPT 网页端使用（2026-10-24 更新）
+## 身体测量发布顺序
 
-用户确认 `healthworker-mcp` 已在 ChatGPT 网页端实际使用（2026-10-24）。当前部署与设计 2.2 / §9.6.1 一致：7 个只读工具 + 2 个 create-only 工具（`create_workout`、`create_exercise`），共 9 个；无更新/删除/归档/设置/导出/数据库管理工具，训练备注永不返回。
+生产构建绑定在 `healthworker`，只监听 GitHub 的 `main`。同一次构建依次发布 `healthworker` 和 `healthworker-mcp`。无需给 MCP 再配置一个并行触发器。PR 和其他分支不发布。
+
+| Workers Builds 配置 | 值                                                                                     |
+| ------------------- | -------------------------------------------------------------------------------------- |
+| 构建目录            | 仓库根目录                                                                             |
+| 构建命令            | `pnpm run ci:build`                                                                    |
+| 发布命令            | `node scripts/release.mjs`                                                             |
+| 构建变量            | `NODE_VERSION=24`、`PNPM_VERSION=10.34.5`、`TZ=UTC`                                    |
+| 私有构建变量        | `HW_DATABASE_ID` 填线上主服务的 DB 绑定。已人工验证迁移时可设置 `HW_VERIFIED_SCHEMA`。 |
+
+发布流程如下。
+
+1. 运行类型检查、格式检查、测试和前端构建。脚本核对分支、线上两个 Worker 标识、数据库绑定、Access 配置以及 MCP 密钥是否存在，并在正式发布前分别打包。生成的临时配置保留线上变量和密钥，不配置新的域名或 Access 策略。
+2. 核对 `0003_body_measurements.sql` 的 SHA-256。自动迁移要求构建身份拥有 D1 写权限。脚本核对 0000–0002 历史和空表状态，确认有 Time Travel 恢复点后，在同一批请求中新建空表、索引并登记迁移。已执行则跳过。遇到未知迁移或不完整的状态会停止。
+3. 若构建身份不具备 D1 权限，管理员可先备份数据库，通过授权渠道执行 0003，核对表、索引与 `d1_migrations`，再将 `HW_VERIFIED_SCHEMA` 设为 `<数据库 UUID>:<0003 文件的 SHA-256>`。此模式信任管理员核验结果，不在每次构建中读写 D1。恢复数据库或手动修改表结构时应撤销该变量并重新核验。不要在公开仓库中提交以上值。
+4. 主服务发布成功后才发布 MCP。如第二步发布失败，主服务仍兼容旧 MCP。确认故障原因后重试同一提交。权限不足或迁移核验失败会在任一 Worker 发布前停止。
+5. 发布后刷新客户端工具列表，核对共 11 个工具及页面版本。检查历史训练、身体测量、JSON 导出和元数据。只有授权身份具备 `body-measurements:create`。默认查询隐藏备注，用户需要时使用 `includeNotes=true`。勿在生产中写入测试记录。
+
+若需回退，先回退 MCP Worker，再回退主 Worker，保留新表。旧应用的 JSON 导出不包含身体测量，不能用旧导出覆盖新备份。v0.2.0 的本地恢复脚本兼容备份版本 1 和 2。
+
+## MCP 线上验收记录（2026-10-24，9 个工具）
+
+用户确认 `healthworker-mcp` 已在 ChatGPT 网页端实际使用（2026-10-24）。当时部署与设计 2.2 / §9.6.1 一致：7 个只读工具 + 2 个 create-only 工具（`create_workout`、`create_exercise`），共 9 个；无更新/删除/归档/设置/导出/数据库管理工具，当时的 MCP 查询不开放训练备注。
 
 - 2026-10-24 通过 MCP 只读工具线上核验：`initialize` 成功，`tools/list` 返回 9 工具；`get_metadata` 返回 `authentication=access`、`timezone=Asia/Shanghai`、capabilities 含 `exercises:create`/`workouts:create`；训练列表与总览统计读取正常。个人训练明细不写入公共文档。
 - 2026-10-24 自动测试：typecheck、lint、format:check、unit **55**、MCP **22**、integration **55**、Python **47** 通过；`build` 未在本轮重跑。
-- 2.2 的 create 工具随 9 工具版本上线；此前的在线验证覆盖 `create_workout` 创建、相同内容幂等重放、列表可见，以及草稿不计入完成统计。当前生产无草稿。
-- 上游权限仍是导入白名单身份。路径令牌是唯一准入：在当前导入 Token 配置下，持有 URL 即可调用全部 9 个工具（含 create-only），但 Agent API 仍拒绝更新/删除/归档/管理；因此 URL 必须按凭证保管，泄露时轮换 `MCP_PATH_TOKEN` 并重建连接器。
+- 2.2 的 create 工具随 9 工具版本上线；此前的在线验证覆盖 `create_workout` 创建、相同内容幂等重放、列表可见，以及草稿不计入完成统计。当时生产无草稿。
+- 上游权限仍是导入白名单身份。路径令牌是唯一准入：在当时的导入 Token 配置下，持有 URL 即可调用全部 9 个工具（含 create-only），但 Agent API 仍拒绝更新/删除/归档/管理；因此 URL 必须按凭证保管，泄露时轮换 `MCP_PATH_TOKEN` 并重建连接器。
 - 仅分析场景可将上游凭据换成只读 Service Token；需要 create 时必须保留精确导入 Token。两种情况下都不应授予更宽权限。
 - 历史 2.1 只读 7 工具部署见下节；其中“真实 ChatGPT 连接器待人工验收”已由本次用户实测取代。
 
@@ -114,7 +136,7 @@ Context7 工具本轮不可用，改查 [Cloudflare Vite](https://developers.clo
 
 ## 安全头与边界
 
-`public/_headers` 设置静态资源 CSP、nosniff、frame 限制和 Referrer Policy。Mantine 动态 style / CSS variables 需要 `style-src 'unsafe-inline'`，仅放宽样式；script 限于 self，无 unsafe-eval、外部字体或追踪。开发 HMR 不代表生产 CSP 验收，必须对正式构建再验收。API 无公共缓存、无通配 CORS，写操作要求配置的精确 Origin。错误仅提供安全 JSON 与随机请求编号，不输出堆栈、身份头、数据库错误或健康数据。当前不主动记录请求，部署后如添加结构化日志只能记录路由模板、状态码、耗时和 request ID。
+`public/_headers` 设置静态资源 CSP、nosniff、frame 限制和 Referrer Policy。Mantine 动态 style / CSS variables 需要 `style-src 'unsafe-inline'`，仅放宽样式；script 限于 self，无 unsafe-eval、外部字体或追踪。开发 HMR 不代表生产 CSP 验收，必须对正式构建再验收。API 无公共缓存、无通配 CORS，人类写操作要求配置的精确 Origin。错误仅提供安全 JSON 与随机请求编号，不输出堆栈、身份头、数据库错误或健康数据。当前不主动记录请求，部署后如添加结构化日志只能记录路由模板、状态码、耗时和 request ID。
 
 ## 阻塞与 M5 验收
 
@@ -130,6 +152,6 @@ Context7 工具本轮不可用，改查 [Cloudflare Vite](https://developers.clo
 
 导出上限为 150000 行/20 MiB 保守预算，超限 413 不截断。更大备份及任何生产恢复须另行授权、备份、演练与平台方案核验；本轮没有远端操作。
 
-## 1.8 导入配置（此次仅本地，不发布）
+## 导入身份配置
 
-新增可选 ACCESS_IMPORT_TOKEN_IDS，逗号分隔精确已验 service common_name Client ID，大小写敏感；省略全部只读，空值/空项/内嵌空白/通配星号非法并 503。总体 ACCESS_SERVICE_TOKEN_IDS 拒绝的身份不能靠导入列表绕过。单 ACCESS_AUD 不变；不更改边缘策略、DB、DNS。未来获发布授权后另验只读 Token 拒 POST、导入 Token 仅 POST workouts、human/service 互斥、所有历史修改/动作写入/管理拒绝及撤销。Client Secret 仅 Agent 密钥环境。不要将整批健康数据、计划或 journal 放进公开仓库；用 .local 私有目录并保留恢复 journal。
+新增可选 ACCESS_IMPORT_TOKEN_IDS，逗号分隔精确已验 service common_name Client ID，大小写敏感；省略全部只读，空值/空项/内嵌空白/通配星号非法并 503。总体 ACCESS_SERVICE_TOKEN_IDS 拒绝的身份不能靠导入列表绕过。单 ACCESS_AUD 不变；不更改边缘策略、DB、DNS。发布后须核验只读 Token 无法写入，导入 Token 只能新增训练、缺失动作和身体测量。所有 Agent 均不能更新、删除或调用管理接口。Client Secret 仅 Agent 密钥环境。不要将整批健康数据、计划或 journal 放进公开仓库；用 .local 私有目录并保留恢复 journal。

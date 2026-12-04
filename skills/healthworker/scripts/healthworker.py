@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Bounded HealthWorker reads and confirmed create-only workout imports for authorized tokens. Python 3.11+, standard library only."""
+"""Bounded HealthWorker reads and confirmed create-only records for authorized tokens. Python 3.11+, standard library only."""
 import argparse
 import datetime as dt
 import email.utils
+import hashlib
 import http.client
 import json
 import math
@@ -23,12 +24,13 @@ TIMEOUT = 20
 MAX_RETRIES = 3  # initial attempt plus at most three retries
 MAX_RETRY_AFTER = 30
 MAX_BYTES = 16 * 1024 * 1024
-PATHS = {'metadata', 'exercises', 'workouts', 'stats/summary', 'stats/strength', 'stats/cardio', 'openapi.json'}
+PATHS = {'metadata', 'exercises', 'workouts', 'body-measurements', 'stats/summary', 'stats/strength', 'stats/cardio', 'openapi.json'}
 PARAMS = {
     'metadata': set(), 'openapi.json': set(),
     'exercises': {'query', 'kind', 'includeArchived', 'limit', 'cursor'},
     'workouts': {'from', 'to', 'status', 'kind', 'exerciseId', 'includeNotes', 'limit', 'cursor'},
     'workout': {'includeNotes'},
+    'body-measurements': {'from', 'to', 'includeNotes'},
     'stats/summary': {'from', 'to', 'granularity'},
     'stats/strength': {'from', 'to', 'exerciseId', 'includeWarmup'},
     'stats/cardio': {'from', 'to', 'category', 'durationBasis'},
@@ -179,6 +181,32 @@ def validate_exercise(row):
     require(row['kind'] in ('strength', 'cardio'))
 
 
+MEASUREMENTS = {'weightKg', 'bodyFatPercent', 'waistCm', 'skeletalMuscleKg'}
+MEASUREMENT_FIELDS = MEASUREMENTS | {'localDate', 'localTime', 'bodyFatMethod', 'notes'}
+
+
+def validate_measurement(row, creating=False):
+    require(isinstance(row, dict))
+    if creating:
+        require(set(row) <= MEASUREMENT_FIELDS)
+    else:
+        require(MEASUREMENT_FIELDS <= set(row))
+        fields(row, {'id': (str,), 'version': (int,), 'createdAt': (str,), 'updatedAt': (str,)})
+        uuid_value(row['id'])
+        require(row['version'] > 0)
+    require(date_value(row.get('localDate')) < dt.date.max)
+    clock, notes = row.get('localTime'), row.get('notes')
+    require(clock is None or (isinstance(clock, str) and re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', clock)))
+    require(notes is None or (isinstance(notes, str) and len(notes) <= 4000))
+    readings = [row[k] for k in MEASUREMENTS if row.get(k) is not None]
+    require(readings and all(type(x) in (int, float) and 0 < x <= 1000 for x in readings))
+    weight, muscle, fat = row.get('weightKg'), row.get('skeletalMuscleKg'), row.get('bodyFatPercent')
+    require(weight is None or muscle is None or muscle <= weight)
+    require(fat is None or fat < 100)
+    method = row.get('bodyFatMethod')
+    require(method is None or (fat is not None and method in ('bia', 'dxa', 'skinfold', 'other')))
+
+
 def validate_response(path, value):
     """Validate envelopes and endpoint structures; server Zod owns business validation."""
     key = route_key(path)
@@ -188,9 +216,9 @@ def validate_response(path, value):
         require(value['servers'] == [{'url': PREFIX}])
         for route, operations in value['paths'].items():
             require(route in {'/' + p for p in PATHS - {'openapi.json'}} | {'/workouts/{id}'})
-            require(isinstance(operations, dict) and set(operations) <= ({'get', 'parameters', 'summary', 'description'} | ({'post'} if route in ('/workouts', '/exercises') else set())))
+            require(isinstance(operations, dict) and set(operations) <= ({'get', 'parameters', 'summary', 'description'} | ({'post'} if route in ('/workouts', '/exercises', '/body-measurements') else set())))
         return
-    fields(value, {'data': (list,) if key in ('exercises', 'workouts') else (dict,), 'meta': (dict,)})
+    fields(value, {'data': (list,) if key in ('exercises', 'workouts', 'body-measurements') else (dict,), 'meta': (dict,)})
     fields(value['meta'], {'requestId': (str,)})
     data, meta = value['data'], value['meta']
     if key == 'metadata':
@@ -220,6 +248,13 @@ def validate_response(path, value):
         if key == 'workouts':
             require(meta.get('dateBasis') == 'workout_local_date')
             date_value(meta.get('from')); date_value(meta.get('to'))
+    elif key == 'body-measurements':
+        require(1 <= (date_value(meta['to']) - date_value(meta['from'])).days <= 366)
+        require(len(data) <= 2000)
+        for row in data:
+            validate_measurement(row)
+            require(meta['from'] <= row['localDate'] < meta['to'])
+        require(len({row['id'] for row in data}) == len(data))
     elif key == 'workout':
         validate_workout(data, True)
     else:
@@ -357,6 +392,21 @@ class ResolvedConfig(dict):
     """Internal snapshot: resolve once per command, including output protection."""
 
 
+def private_json(path, limit):
+    if not path.is_absolute() or path.is_symlink(): raise ValueError()
+    parent = path.parent.stat()
+    # The shared Skill directory may be readable/traversable, never writable by others.
+    if os.name == 'posix' and (stat.S_IMODE(parent.st_mode) & 0o022 or parent.st_uid != os.getuid()): raise ValueError()
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0))
+    with os.fdopen(fd, 'rb') as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode): raise ValueError()
+        if os.name == 'posix' and (stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.getuid()): raise ValueError()
+        raw = source.read(limit + 1)
+    if len(raw) > limit: raise ValueError()
+    return json.loads(raw, parse_constant=reject_constant, object_pairs_hook=unique_object)
+
+
 def load_config(env=None, development=False):
     """Load the Skill-local private file or explicit replacement, never dotenv."""
     if isinstance(env, ResolvedConfig):
@@ -370,18 +420,7 @@ def load_config(env=None, development=False):
                 path.lstat()
             except FileNotFoundError:
                 return resolved
-        if not path.is_absolute() or path.is_symlink(): raise ValueError()
-        parent = path.parent.stat()
-        # The shared Skill directory may be readable/traversable, never writable by others.
-        if os.name == 'posix' and (stat.S_IMODE(parent.st_mode) & 0o022 or parent.st_uid != os.getuid()): raise ValueError()
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0))
-        with os.fdopen(fd, 'rb') as source:
-            info = os.fstat(source.fileno())
-            if not stat.S_ISREG(info.st_mode): raise ValueError()
-            if os.name == 'posix' and (stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.getuid()): raise ValueError()
-            raw = source.read(16385)
-        if len(raw) > 16384: raise ValueError()
-        config = json.loads(raw, parse_constant=reject_constant, object_pairs_hook=unique_object)
+        config = private_json(path, 16384)
         if type(config) is not dict or not {'baseUrl', 'clientId'} <= set(config) <= {'baseUrl', 'clientId', 'clientSecret'}: raise ValueError()
         for name in ('clientId', 'clientSecret'):
             if name in config:
@@ -439,7 +478,7 @@ class Client:
     def _request(self, path, query=None, body_bytes=None, key=None):
         query = dict(query or {})
         validate_query(path, query)
-        if body_bytes is None and route_key(path) in ('workout', 'workouts'):
+        if body_bytes is None and route_key(path) in ('workout', 'workouts', 'body-measurements'):
             query.setdefault('includeNotes', 'false')
         url = self.base + PREFIX + '/' + path
         if query: url += '?' + urllib.parse.urlencode(query)
@@ -481,9 +520,16 @@ class Client:
                     fields(value, {'data': (dict,), 'meta': (dict,)})
                     fields(value['meta'], {'requestId': (str,), 'replayed': (bool,)})
                     if path == 'exercises': validate_exercise(value['data'])
+                    elif path == 'body-measurements':
+                        validate_measurement(value['data'])
+                        sent = json.loads(body_bytes)
+                        require(all(value['data'][k] == sent.get(k) for k in MEASUREMENT_FIELDS - {'notes'}))
                     else: validate_workout(value['data'], True)
                 else:
                     validate_response(path, value)
+                    if path == 'body-measurements':
+                        for name in ('from', 'to'):
+                            require(name not in query or query[name] == value['meta'][name])
                 if path.startswith('stats/'):
                     validate_stat_rows(path, value['data'])
                     for name in ('from', 'to', 'exerciseId', 'category', 'durationBasis', 'granularity'):
@@ -531,6 +577,36 @@ class Client:
             query['cursor'] = cursor
 
 
+def create_measurement(args, client):
+    try:
+        key = uuid_value(args.key).lower()
+        body = private_json(Path(args.input).absolute(), 65536)
+        validate_measurement(body, creating=True)
+        encoded = json.dumps(body, sort_keys=True, allow_nan=False, separators=(',', ':'))
+        for name in ('HEALTHWORKER_ACCESS_CLIENT_ID', 'HEALTHWORKER_ACCESS_CLIENT_SECRET'):
+            secret = client.env.get(name)
+            if secret and (json.dumps(secret)[1:-1] in encoded or secret.lower() == key):
+                raise ValueError()
+    except (OSError, ValueError, TypeError, RecursionError, ClientError):
+        raise ClientError('INVALID_ARGUMENT', 'Use a private JSON measurement (0600, <=64 KiB) without credentials and a unique UUID key.', 2) from None
+    if 'body-measurements:create' not in client.metadata()['data']['capabilities']:
+        raise ClientError('UNSUPPORTED_CAPABILITY', 'Token lacks body-measurements:create.')
+
+    # Bind approval to this server, principal, payload and observation. Stop
+    # before the server's 24-hour replay window can lapse.
+    now = int(time.time())
+    issued = str(now) if args.confirm is None else args.confirm.split('.', 1)[0]
+    if not re.fullmatch(r'[0-9]{1,12}', issued) or not 0 <= now - int(issued) < 23 * 3600:
+        raise ClientError('IMPORT_BLOCKED', 'Invalid or expired approval. Reconcile previous attempts first.', 2)
+    binding = [issued, client.base, client.headers.get('CF-Access-Client-Id'), key, encoded]
+    code = issued + '.' + hashlib.sha256(json.dumps(binding).encode()).hexdigest()
+    if args.confirm is None:
+        return {'data': {'confirmation': code}, 'meta': {'preview': True}}
+    if args.confirm != code:
+        raise ClientError('IMPORT_BLOCKED', 'Approval does not match the input, key, or destination.', 2)
+    return client._request('body-measurements', {}, encoded.encode(), key)
+
+
 class SafeParser(argparse.ArgumentParser):
     def error(self, message):
         raise ClientError('INVALID_ARGUMENT', 'Invalid command or arguments; use --help. Values are omitted for privacy.', 2)
@@ -555,7 +631,12 @@ def parser():
     workouts.add_argument('--exercise-id')
     detail = commands.add_parser('workout', allow_abbrev=False)
     detail.add_argument('id')
-    for sub in (workouts, detail): sub.add_argument('--include-notes', action='store_true')
+    measurements = commands.add_parser('body-measurements', allow_abbrev=False)
+    create = commands.add_parser('create-body-measurement', allow_abbrev=False)
+    create.add_argument('--input', required=True, help='Private JSON file with one body measurement')
+    create.add_argument('--key', required=True, help='UUID for this observation; reuse on retry')
+    create.add_argument('--confirm', help='Code from the read-only preview, after user approval')
+    for sub in (workouts, detail, measurements): sub.add_argument('--include-notes', action='store_true')
     for sub in (exercises, workouts):
         sub.add_argument('--kind', choices=('strength', 'cardio'))
         sub.add_argument('--limit', type=int, default=25)
@@ -572,13 +653,15 @@ def parser():
     cardio = stat_commands.add_parser('cardio', allow_abbrev=False)
     cardio.add_argument('--category', choices=('run', 'walk', 'cycle', 'swim', 'row', 'elliptical', 'other'))
     cardio.add_argument('--duration-basis', choices=('elapsed', 'moving'))
-    for sub in (workouts, summary, strength, cardio):
+    for sub in (workouts, summary, strength, cardio, measurements):
         sub.add_argument('--from', dest='from_date')
         sub.add_argument('--to', dest='to_date')
     return root
 
 
 def execute(args, env=None, transport=None, sleep=time.sleep):
+    if args.command == 'create-body-measurement':
+        return create_measurement(args, Client(env, args.development, transport, sleep))
     if args.command in ('validate', 'plan', 'import'):
         import importlib.util
         from pathlib import Path
@@ -599,7 +682,7 @@ def execute(args, env=None, transport=None, sleep=time.sleep):
         query[names.get(key, key)] = str(value).lower() if isinstance(value, bool) else value
     # Resolve exactly the server's UTC-date defaults, not the user's local today.
     # Explicit dates retain their workout-local-date meaning; no timezone conversion.
-    if args.command in ('workouts', 'stats'):
+    if args.command in ('workouts', 'stats', 'body-measurements'):
         try:
             to = date_value(query['to']) if 'to' in query else dt.datetime.now(dt.timezone.utc).date() + dt.timedelta(days=1)
             start = date_value(query['from']) if 'from' in query else to - dt.timedelta(days=28)

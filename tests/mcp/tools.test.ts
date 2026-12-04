@@ -1,6 +1,7 @@
 import { env, SELF } from 'cloudflare:test';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../../mcp/src/index';
+import { workoutInputSchema } from '../../src/shared/workouts';
 
 const bindings = env as Record<string, string>;
 const URL_PATH = `/mcp/${bindings.MCP_PATH_TOKEN}`;
@@ -263,6 +264,7 @@ describe('tools/call upstream integration', () => {
     expect(new Headers(init2.headers).get('Idempotency-Key')).toBe(
       headers.get('Idempotency-Key'),
     );
+    expect(init2.body).toBe(init.body);
     expect(headers.get('Content-Type')).toBe('application/json');
     const body = JSON.parse(init.body as string) as {
       entries: {
@@ -382,5 +384,158 @@ describe('tools/call upstream integration', () => {
     const resultJson = (await response.json()) as Envelope;
     expect(resultJson.result?.isError).toBe(true);
     expect(resultJson.result?.content[0].text).toContain('CONFIGURATION');
+  });
+});
+
+describe('body measurements and historical notes', () => {
+  const range = { from: '2026-02-01', to: '2026-03-01' };
+  const id = '00000000-0000-4000-8000-000000000009';
+  const observation = {
+    localDate: '2026-02-04',
+    weightKg: 74.4,
+    notes: 'synthetic reading',
+  };
+  const workout = {
+    startedAt: '2026-02-04T00:00:00Z',
+    timezone: 'UTC',
+    status: 'completed',
+    notes: 'synthetic workout',
+    entries: [
+      {
+        exerciseId: id,
+        kind: 'strength',
+        notes: 'synthetic entry',
+        sets: [{ reps: 4, loadKg: 30, notes: 'synthetic set' }],
+      },
+    ],
+  };
+
+  it('only exposes notes on explicit read requests, in both text and structuredContent', async () => {
+    for (const [name, args, data, path] of [
+      ['list_body_measurements', range, [observation], '/body-measurements'],
+      ['list_workouts', range, [{ notes: workout.notes }], '/workouts'],
+      ['get_workout', { id }, workout, '/workouts/' + id],
+    ] as const) {
+      upstream.mockImplementation(async () => Response.json({ data }));
+      for (const includeNotes of [undefined, false, true]) {
+        const { result } = await call(30, name, { ...args, includeNotes });
+        expect(result?.isError).toBeUndefined();
+        const url = new URL(String(upstream.mock.lastCall?.[0]));
+        expect(url.pathname).toBe('/api/agent/v1' + path);
+        expect(url.searchParams.get('includeNotes')).toBe(
+          includeNotes ? 'true' : null,
+        );
+        if ('from' in args)
+          expect(url.searchParams.get('from')).toBe(range.from);
+        expect(result?.structuredContent).toEqual(
+          JSON.parse(result!.content[0].text),
+        );
+        if (includeNotes) expect(result!.structuredContent!.data).toEqual(data);
+        else expect(JSON.stringify(result)).not.toContain('synthetic');
+      }
+    }
+  });
+  it('preserves body notes on write and uses a separate key for each observation', async () => {
+    const args = { ...observation, bodyFatPercent: 19.2, bodyFatMethod: 'bia' };
+    for (const [index, key] of ['a', 'a', 'b'].entries()) {
+      upstream.mockImplementation(async () =>
+        Response.json(
+          { data: args, meta: { replayed: index === 1 } },
+          { status: 201 },
+        ),
+      );
+      const { result } = await call(31, 'create_body_measurement', {
+        ...args,
+        idempotencyKey: key,
+      });
+      expect(result?.structuredContent).toMatchObject({
+        data: { notes: null },
+        meta: { replayed: index === 1 },
+      });
+      expect(JSON.stringify(result)).not.toContain(observation.notes);
+      const [url, init] = upstream.mock.lastCall as [string, RequestInit];
+      expect(new URL(url).pathname).toBe('/api/agent/v1/body-measurements');
+      expect(init.method).toBe('POST');
+      expect(new Headers(init.headers).get('Idempotency-Key')).toBe(key);
+      expect(JSON.parse(init.body as string)).toEqual({
+        ...args,
+        localTime: null,
+        waistCm: null,
+        skeletalMuscleKg: null,
+      });
+    }
+  });
+  it('sends user-supplied workout, entry and set notes but never echoes them on create', async () => {
+    upstream.mockImplementation(async () =>
+      Response.json({ data: workout }, { status: 201 }),
+    );
+    const { result } = await call(32, 'create_workout', workout);
+    expect(result?.structuredContent).toMatchObject({
+      data: {
+        notes: null,
+        entries: [{ notes: null, sets: [{ notes: null }] }],
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain('synthetic');
+    const [, init] = upstream.mock.lastCall as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toMatchObject(workout);
+  });
+  it('keeps workout child IDs stable on retry and distinct for separate records', async () => {
+    upstream.mockImplementation(async () =>
+      Response.json({ data: {} }, { status: 201 }),
+    );
+    const send = async (idempotencyKey: string) => {
+      const entry = workout.entries[0]!;
+      await call(34, 'create_workout', {
+        ...workout,
+        idempotencyKey,
+        entries: [
+          entry,
+          {
+            ...entry,
+            id,
+            sets: [
+              { ...entry.sets[0], id: '00000000-0000-4000-8000-0000000000ff' },
+            ],
+          },
+        ],
+      });
+      const [, init] = upstream.mock.lastCall as [string, RequestInit];
+      const input = workoutInputSchema.parse(JSON.parse(init.body as string));
+      return input.entries.flatMap((e) =>
+        e.kind === 'strength' ? [e.id, ...e.sets.map((s) => s.id)] : [e.id],
+      );
+    };
+    const first = await send('first');
+    expect(new Set(first).size).toBe(4);
+    expect(first.slice(2)).toEqual([
+      id,
+      '00000000-0000-4000-8000-0000000000ff',
+    ]);
+    expect(await send('first')).toEqual(first);
+    const second = await send('second');
+    expect(second[0]).not.toBe(first[0]);
+    expect(second[1]).not.toBe(first[1]);
+  });
+  it('rejects accidental opt-in, invalid notes, keys and measurements before contacting the API', async () => {
+    const input = { ...observation, idempotencyKey: 'observation-1' };
+    for (const [name, args] of [
+      ['get_workout', { id, includeNotes: 'false' }],
+      ['list_workouts', { ...range, includeNotes: 1 }],
+      ['list_body_measurements', { includeNotes: 'true' }],
+      ['list_body_measurements', { from: '2026-02-30' }],
+      ['create_body_measurement', observation],
+      ['create_body_measurement', { ...input, idempotencyKey: 'bad key' }],
+      ['create_body_measurement', { ...input, weightKg: null }],
+      ['create_body_measurement', { ...input, bodyFatMethod: 'bia' }],
+      ['create_body_measurement', { ...input, includeNotes: true }],
+      ['create_body_measurement', { ...input, notes: 'x'.repeat(4001) }],
+      ['create_workout', { ...workout, notes: 123 }],
+    ] as const) {
+      expect((await call(33, name, args)).error).toMatchObject({
+        code: -32602,
+      });
+    }
+    expect(upstream).not.toHaveBeenCalled();
   });
 });

@@ -7,6 +7,11 @@ import app from '../../src/worker/index';
 import type { Bindings } from '../../src/worker/auth';
 import seed from '../../seeds/local.sql?raw';
 import { metadataSchema } from '../../src/shared/contracts';
+import { bodyListSchema, bodyResponseSchema } from '../../src/shared/body';
+import {
+  workoutListSchema,
+  workoutResponseSchema,
+} from '../../src/shared/workouts';
 const bindings = env as unknown as Bindings & {
   TEST_MIGRATIONS: Parameters<typeof applyD1Migrations>[1];
 };
@@ -170,9 +175,11 @@ describe('protected API routing (A12/A13)', () => {
           )
         ).status,
       ).toBe(200);
-      expect((await request('/api/agent/v1/metadata', service)).status).toBe(
-        200,
-      );
+      const readOnly = await request('/api/agent/v1/metadata', service);
+      expect(readOnly.status).toBe(200);
+      const { capabilities } = metadataSchema.parse(await readOnly.json()).data;
+      expect(capabilities).toContain('body-measurements');
+      expect(capabilities).not.toContain('body-measurements:create');
       expect(transport).toHaveBeenCalledTimes(1);
       const importing = {
         ...production,
@@ -191,6 +198,7 @@ describe('protected API routing (A12/A13)', () => {
           notes: null,
           entries: [],
         }),
+        key: string | null = 'synthetic-import-key',
       ) =>
         app.request(
           `${production.APP_ORIGIN}/api/agent/v1${path}`,
@@ -199,7 +207,7 @@ describe('protected API routing (A12/A13)', () => {
             headers: {
               'Cf-Access-Jwt-Assertion': token,
               'Content-Type': 'application/json',
-              'Idempotency-Key': 'synthetic-import-key',
+              ...(key === null ? {} : { 'Idempotency-Key': key }),
               'Cf-Access-Authenticated-User-Email': 'owner@example.test',
               'CF-Access-Client-Id': 'synthetic-client.access',
             },
@@ -258,16 +266,66 @@ describe('protected API routing (A12/A13)', () => {
           capabilities: expect.arrayContaining([
             'exercises:create',
             'workouts:create',
+            'body-measurements',
+            'body-measurements:create',
           ]),
         },
       });
-      // Import-authorized service identities may create exercises and
-      // workouts only; every other write stays blocked.
+      const measurements = '/body-measurements';
+      const reading = {
+        localDate: '2024-12-01',
+        weightKg: 78.15,
+        notes: '合成测量备注',
+      };
+      const save = (
+        token = service,
+        input = reading,
+        key: string | null = 'synthetic-import-key',
+      ) =>
+        create(
+          token,
+          importing,
+          'POST',
+          measurements,
+          JSON.stringify(input),
+          key,
+        );
+      // The verified identity, not the asserted client ID header, controls import.
+      expect((await save(other)).status).toBe(405);
+      expect((await save(human)).status).toBe(403);
+      expect((await save(service, reading, null)).status).toBe(400);
+      const saved = await save();
+      expect(saved.status).toBe(201);
+      const measurement = bodyResponseSchema.parse(await saved.json());
+      expect(measurement.data).toMatchObject({ ...reading, notes: null });
+      expect(measurement.meta.replayed).toBe(false);
+      const retry = await save();
+      expect(retry.status).toBe(201);
+      expect(bodyResponseSchema.parse(await retry.json())).toMatchObject({
+        data: measurement.data,
+        meta: { replayed: true },
+      });
+      expect(
+        (await save(service, { ...reading, notes: 'changed' })).status,
+      ).toBe(409);
+      const query =
+        '/api/agent/v1' +
+        measurements +
+        '?from=2024-12-01&to=2024-12-02&includeNotes=true';
+      const found = await request(query, other);
+      expect(found.status).toBe(200);
+      expect(bodyListSchema.parse(await found.json()).data).toEqual([
+        { ...measurement.data, notes: reading.notes },
+      ]);
+      expect((await request(query, human)).status).toBe(403);
+      // Even an import-authorized service cannot mutate existing records.
+      const measurementItem = measurements + '/' + measurement.data.id;
       for (const path of [
         '/settings',
         '/export',
         '/unknown',
         '/workouts/' + original.data.id,
+        measurementItem,
       ])
         expect((await create(service, importing, 'POST', path)).status).toBe(
           405,
@@ -276,6 +334,8 @@ describe('protected API routing (A12/A13)', () => {
         for (const path of [
           '/workouts',
           '/exercises',
+          measurements,
+          measurementItem,
           '/workouts/' + original.data.id,
         ])
           expect((await create(service, importing, method, path)).status).toBe(
@@ -374,10 +434,82 @@ describe('protected API routing (A12/A13)', () => {
       expect(await idConflict.json()).toMatchObject({
         error: { code: 'EXERCISE_ID_EXISTS' },
       });
+      const annotated = {
+        startedAt: '2024-12-01T12:00:00Z',
+        timezone: 'UTC',
+        status: 'completed',
+        durationSeconds: null,
+        notes: 'Synthetic parent',
+        entries: [
+          {
+            id: crypto.randomUUID(),
+            exerciseId: exercise.id,
+            kind: 'strength',
+            notes: 'Synthetic entry',
+            sets: [
+              {
+                id: crypto.randomUUID(),
+                setType: 'working',
+                completed: true,
+                reps: 5,
+                durationSeconds: null,
+                loadKg: 12,
+                assistanceKg: null,
+                effortType: null,
+                effortValue: null,
+                notes: 'Synthetic set',
+              },
+            ],
+          },
+        ],
+      };
+      const postWorkout = async () => {
+        const response = await create(
+          service,
+          importing,
+          'POST',
+          '/workouts',
+          JSON.stringify(annotated),
+          'annotated',
+        );
+        expect(response.status).toBe(201);
+        return workoutResponseSchema.parse(await response.json());
+      };
+      const { data: redacted } = await postWorkout();
+      expect(redacted).toMatchObject({
+        notes: null,
+        entries: [{ notes: null, sets: [{ notes: null }] }],
+      });
+      expect(await postWorkout()).toMatchObject({
+        data: redacted,
+        meta: { replayed: true },
+      });
+      const detailPath = '/api/agent/v1/workouts/' + redacted.id;
+      expect(await (await request(detailPath, other)).json()).toMatchObject({
+        data: redacted,
+      });
+      expect(
+        await (await request(detailPath + '?includeNotes=true', other)).json(),
+      ).toMatchObject({
+        data: { notes: annotated.notes, entries: annotated.entries },
+      });
+      for (const option of ['', '&includeNotes=true']) {
+        const response = await request(
+          '/api/agent/v1/workouts?from=2024-12-01&to=2024-12-02' + option,
+          other,
+        );
+        const { data } = workoutListSchema.parse(await response.json());
+        expect(data).toMatchObject([
+          { id: redacted.id, notes: option ? annotated.notes : null },
+        ]);
+        expect(data[0]).not.toHaveProperty('entries');
+      }
       for (const [method, path] of [
         ['GET', '/metadata'],
         ['GET', '/settings'],
         ['GET', '/export'],
+        ['GET', '/body-measurements'],
+        ['POST', '/body-measurements'],
         ['POST', '/workouts'],
         ['PATCH', '/settings'],
         ['PUT', '/workouts/00000000-0000-4000-8000-000000000001'],
@@ -458,6 +590,8 @@ describe('protected API routing (A12/A13)', () => {
       [`/exercises/${crypto.randomUUID()}`, 'PATCH'],
       ['/workouts', 'POST'],
       [`/workouts/${crypto.randomUUID()}`, 'PUT'],
+      ['/body-measurements', 'POST'],
+      [`/body-measurements/${crypto.randomUUID()}`, 'PUT'],
     ] as const) {
       const r = await SELF.fetch(`http://127.0.0.1:5173/api/v1${path}`, {
         method,
@@ -490,6 +624,7 @@ describe('protected API routing (A12/A13)', () => {
       'stats',
       'settings',
       'export',
+      'body-measurements',
     ]);
   });
   it('uses independent OpenAPI surfaces', async () => {
@@ -516,6 +651,7 @@ describe('protected API routing (A12/A13)', () => {
               '/stats/summary',
               '/stats/strength',
               '/stats/cardio',
+              '/body-measurements',
             ]
           : [
               '/metadata',
@@ -526,6 +662,8 @@ describe('protected API routing (A12/A13)', () => {
               '/stats/summary',
               '/stats/strength',
               '/stats/cardio',
+              '/body-measurements',
+              '/body-measurements/{id}',
               '/settings',
               '/export',
             ],
@@ -538,6 +676,10 @@ describe('protected API routing (A12/A13)', () => {
       // Idempotency-Key header and is runtime-gated to import-allowlisted
       // service identities.
       expect(Object.keys(exerciseMethods)).toEqual(['get', 'post']);
+      expect(Object.keys(document.paths['/body-measurements']!)).toEqual([
+        'get',
+        'post',
+      ]);
       expect(document.servers[0]?.url).toBe(prefix);
       for (const methods of Object.values(document.paths))
         for (const operation of Object.values(methods))

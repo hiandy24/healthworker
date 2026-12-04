@@ -1,3 +1,4 @@
+import { WriteError, fail, versionHeader, hashInput } from './writes';
 import { OpenAPIHono, createRoute, z } from '@hono/zod-openapi';
 import { drizzle } from 'drizzle-orm/d1';
 import { eq, sql } from 'drizzle-orm';
@@ -38,22 +39,6 @@ type Env = {
     authentication: 'access' | 'local_mock';
     principal: string;
   };
-};
-export class WorkoutError extends Error {
-  constructor(
-    public status: 400 | 404 | 409 | 412 | 422 | 428,
-    public code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-const fail = (
-  status: WorkoutError['status'],
-  code: string,
-  message: string,
-): never => {
-  throw new WorkoutError(status, code, message);
 };
 export async function getWorkout(
   binding: D1Database,
@@ -180,17 +165,6 @@ function guard(
     )
     .bind(id, type, ...args);
 }
-function versionHeader(match: string | undefined): number {
-  if (!match) return fail(428, 'VERSION_REQUIRED', '请提供 If-Match 版本');
-  const value = Number(match.slice(1, -1));
-  if (
-    !/^"[1-9]\d*"$/.test(match) ||
-    !Number.isSafeInteger(value) ||
-    value >= Number.MAX_SAFE_INTEGER
-  )
-    return fail(400, 'INVALID_VERSION', '版本格式无效');
-  return value;
-}
 async function replay(
   db: D1Database,
   principal: string,
@@ -225,16 +199,7 @@ export async function saveWorkout(
   // Parsing also canonicalizes object property order and rejects untrusted snapshots.
   input = workoutInputSchema.parse(input);
   const now = new Date().toISOString();
-  const hash = Array.from(
-    new Uint8Array(
-      await crypto.subtle.digest(
-        'SHA-256',
-        new TextEncoder().encode(JSON.stringify(input)),
-      ),
-    ),
-  )
-    .map((v) => v.toString(16).padStart(2, '0'))
-    .join('');
+  const hash = await hashInput(input);
   if (options.key) {
     const previous = await replay(
       binding,
@@ -499,7 +464,7 @@ export function workoutRoutes(agent: boolean) {
     },
   });
   api.onError((error, c) => {
-    if (error instanceof WorkoutError)
+    if (error instanceof WriteError)
       return c.json(
         {
           error: { code: error.code, message: error.message },
@@ -691,7 +656,7 @@ export function workoutRoutes(agent: boolean) {
       responses: {
         201: json(
           workoutResponseSchema,
-          'Atomic creation or original data within 24h replay; meta.replayed marks replay and meta.requestId matches the current X-Request-Id',
+          'Atomic creation or 24h replay. Agent responses redact notes at all levels. Use GET with includeNotes=true to read them.',
         ),
         ...errors,
       },
@@ -703,7 +668,10 @@ export function workoutRoutes(agent: boolean) {
         requestId: c.get('requestId'),
       });
       c.header('ETag', `"${response.data.version}"`);
-      return c.json(response, 201);
+      return c.json(
+        agent ? { ...response, data: redact(response.data) } : response,
+        201,
+      );
     },
   );
   if (agent) return api;

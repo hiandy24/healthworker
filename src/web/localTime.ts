@@ -4,7 +4,8 @@ import '../shared/dates';
 // Candidate offsets on either side of transition expose repeated civil times.
 export function localTimeCandidates(local: string, zone: string): string[] {
   const format = 'YYYY-MM-DD HH:mm:ss';
-  const normalized = dayjs(local).format(format);
+  // Preserve the entered wall clock even if the browser's own zone skips it.
+  const normalized = dayjs.utc(local).format(format);
   const guess = dayjs.tz(local, zone);
   if (guess.tz(zone).format(format) !== normalized)
     throw new Error('该本地时间不存在（夏令时跳时），请选择有效时间。');

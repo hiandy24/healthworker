@@ -208,3 +208,44 @@ it('rejects full export over the conservative byte budget rather than returning 
     "DELETE FROM workouts WHERE id LIKE 'synthetic-size-%'",
   ).run();
 });
+
+it('exports independent body measurements in v2 JSON and formula-safe CSV, including nulls', async () => {
+  const id = crypto.randomUUID();
+  const now = '2026-01-01T00:00:00Z';
+  await bindings.DB.prepare(
+    'INSERT INTO body_measurements (id,local_date,weight_kg,notes,created_at,updated_at) VALUES (?,?,?,?,?,?)',
+  )
+    .bind(id, '2026-01-01', 61.25, '=Synthetic', now, now)
+    .run();
+  const response = await request('/api/v1/export?format=json');
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    schemaVersion: '2',
+    definitionsVersion: '1',
+    bodyMeasurements: [
+      {
+        id,
+        weightKg: 61.25,
+        localDate: '2026-01-01',
+        localTime: null,
+        notes: '=Synthetic',
+        version: 1,
+        bodyFatPercent: null,
+        skeletalMuscleKg: null,
+        waistCm: null,
+        bodyFatMethod: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+  });
+  const csv = await request(
+    '/api/v1/export?format=csv&dataset=bodyMeasurements',
+  );
+  expect(csv.status).toBe(200);
+  const text = await csv.text();
+  expect(text).toContain('bodyFatPercent');
+  expect(text).toContain('61.25');
+  expect(text).toContain("'=Synthetic");
+  expect(text).not.toContain('entryId');
+});

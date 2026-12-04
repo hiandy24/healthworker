@@ -92,7 +92,7 @@ describe('official SDK client compatibility over real TCP', () => {
   it('completes the initialize handshake and reports server identity', () => {
     expect(client.getServerVersion()).toMatchObject({ name: 'healthworker' });
   });
-  it('lists the seven read tools plus two create-only tools through the SDK', async () => {
+  it('lists the eight read tools plus three create-only tools through the SDK', async () => {
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name)).toEqual([
       'get_metadata',
@@ -104,7 +104,36 @@ describe('official SDK client compatibility over real TCP', () => {
       'get_cardio_stats',
       'create_workout',
       'create_exercise',
+      'list_body_measurements',
+      'create_body_measurement',
     ]);
+    const create = tools.find(
+      ({ name }) => name === 'create_body_measurement',
+    )!;
+    expect(create.inputSchema.required).toEqual([
+      'localDate',
+      'idempotencyKey',
+    ]);
+    expect(Object.keys(create.inputSchema.properties!)).toEqual(
+      expect.arrayContaining([
+        'notes',
+        'weightKg',
+        'waistCm',
+        'bodyFatPercent',
+        'bodyFatMethod',
+        'skeletalMuscleKg',
+      ]),
+    );
+    for (const name of [
+      'list_workouts',
+      'get_workout',
+      'list_body_measurements',
+    ]) {
+      expect(
+        tools.find((t) => t.name === name)?.inputSchema.properties
+          ?.includeNotes,
+      ).toMatchObject({ type: 'boolean' });
+    }
   });
   it('calls tools end to end and surfaces upstream failures as isError', async () => {
     upstream = vi

@@ -22,6 +22,13 @@
       "when": 1789470000000,
       "tag": "0002_exercise_name_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796362890503,
+      "tag": "0003_body_measurements",
+      "breakpoints": true
     }
   ]
 }

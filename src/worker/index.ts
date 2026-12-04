@@ -5,6 +5,8 @@ import { workoutRoutes } from './workouts';
 import { statsRoutes } from './stats';
 import { settingsRoutes, readSettings } from './settings';
 import { exportRoutes } from './export';
+import { bodyRoutes } from './body';
+import { WriteError } from './writes';
 import {
   errorSchema,
   metadataSchema,
@@ -75,7 +77,9 @@ app.use('*', async (c, next) => {
     agent &&
     c.get('canImport') === true &&
     c.req.method === 'POST' &&
-    (path === '/api/agent/v1/workouts' || path === '/api/agent/v1/exercises');
+    (path === '/api/agent/v1/workouts' ||
+      path === '/api/agent/v1/exercises' ||
+      path === '/api/agent/v1/body-measurements');
   if (agent && c.req.method !== 'GET' && !importCreate) {
     c.header('Allow', 'GET');
     return c.json(
@@ -186,20 +190,15 @@ for (const prefix of ['/api/v1', '/api/agent/v1']) {
               'stats',
               ...(prefix.includes('agent')
                 ? c.get('canImport') === true
-                  ? ['exercises:create', 'workouts:create']
-                  : []
-                : ['settings', 'export']),
-            ] as (
-              | 'metadata'
-              | 'openapi'
-              | 'exercises'
-              | 'workouts'
-              | 'stats'
-              | 'settings'
-              | 'export'
-              | 'exercises:create'
-              | 'workouts:create'
-            )[],
+                  ? [
+                      'body-measurements',
+                      'exercises:create',
+                      'workouts:create',
+                      'body-measurements:create',
+                    ]
+                  : ['body-measurements']
+                : ['settings', 'export', 'body-measurements']),
+            ] as import('../shared/contracts').Metadata['data']['capabilities'],
             coverage: {
               ...coverage,
               dateBasis: 'workout_local_date' as const,
@@ -222,6 +221,7 @@ for (const prefix of ['/api/v1', '/api/agent/v1']) {
   api.route('/', exerciseRoutes(prefix.includes('agent')));
   api.route('/', workoutRoutes(prefix.includes('agent')));
   api.route('/', statsRoutes());
+  api.route('/', bodyRoutes(prefix.includes('agent')));
   if (!prefix.includes('agent')) {
     api.route('/', settingsRoutes());
     api.route('/', exportRoutes());
@@ -249,6 +249,14 @@ app.notFound((c) =>
   ),
 );
 app.onError((error, c) => {
+  if (error instanceof WriteError)
+    return c.json(
+      {
+        error: { code: error.code, message: error.message },
+        requestId: c.get('requestId'),
+      },
+      error.status,
+    );
   if ('status' in error && error.status === 400)
     return c.json(
       {
