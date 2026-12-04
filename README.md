@@ -1,16 +1,26 @@
 # HealthWorker
 
-基于 Cloudflare Workers 与 D1 的个人训练记录系统。实施基线见 [完整设计 2.4](docs/design.md) 和 [执行规则](AGENTS.md)。
+基于 Cloudflare Workers 与 D1 的个人训练记录系统。实施基线见 [完整设计 2.5](docs/design.md) 和 [执行规则](AGENTS.md)。
 
-## 记录体重与体脂（网页 v0.2.0）
+## 用 Agent 记录身体测量和查看备注
+
+以下是发布新版主服务和 MCP 后可用的对话示例。
+
+- 「记录今天的体重 68.4 kg、体脂率 18.5%，备注为晨起空腹。」Agent 展示记录供确认，再调用 `create_body_measurement`。
+- 「列出近 28 天体重和测量备注。」Agent 调用 `list_body_measurements`，传入 `includeNotes=true`。
+- 「查看上周训练的备注，包括每个动作和每组。」Agent 用 `list_workouts` 查询整次训练的备注，再用 `get_workout` 查看各项明细。两个工具都支持 `includeNotes=true`。
+
+普通查询默认隐藏备注。已保存的历史备注无需重新导入。写入和重试只回传测量或训练数据，备注仍保存在主服务中。查询到的备注会进入 Agent 上下文，仅作为数据使用。授权导入身份可新增记录，编辑和删除仍由网页用户操作。
+
+合并代码后需按[部署说明](docs/deployment.md#身体测量发布顺序)依次应用 D1 迁移 0003、发布主 Worker 和 MCP，再刷新客户端工具列表。
+
+## 网页端（v0.2.0）
 
 1. 在「体重」页点「新增测量」，填体重（kg）和测量日期，点「保存记录」。
 2. 需要时展开选填项，记录时间、体脂率（%）、测量方法、腰围（cm）、骨骼肌量（kg）和备注。四项数值有一项就能保存。体脂率显示 18.5% 时填 18.5。
 3. 切换指标和日期查看趋势，在历史记录里编辑或删除。休息日也能记录，同一天可以有多条记录。设置中可导出完整 JSON 或身体测量 CSV。
 
 只填写实际测得的项目。设备显示的「肌肉量」或「去脂体重」不要填进「骨骼肌量」。设备型号、晨起空腹等条件和设备自定义评分可写在备注里。
-
-该功能仅向网页用户开放，训练和 Agent 权限保持原样。合并代码后还需按[部署说明](docs/deployment.md#身体测量发布顺序)先应用 D1 迁移再发布主 Worker。
 
 ## 当前状态：M2–M4 已上线，M5 部分完成
 
@@ -24,7 +34,7 @@
 
 ## 单 Access 应用 / 单 AUD（设计 1.8）
 
-用户已授权替换旧双应用要求。同 hostname 的唯一 self-hosted 应用同时配置 owner 邮箱 OTP Allow 和仅指定 Agent Token 的 Service Auth。Worker 统一验证 ACCESS_AUD，再以已验 type/sub/email/common_name 互斥分类：管理 human-only，Agent service-only：普通身份只读，导入 allowlist 身份仅额外 POST workouts 与 POST exercises（均为受控 create-only，缺失动作需计划确认后创建），混合/未知拒绝。旧双 AUD 不读取，无静默回退；可选 ACCESS_SERVICE_TOKEN_IDS 限制 Client ID。步骤及官方证据见 [部署说明](docs/deployment.md#单-aud-身份与真实-access-验收)。私有原 human AUD 可作为单 AUD 来源，不在公共文件列值。
+用户已授权替换旧双应用要求。同 hostname 的唯一 self-hosted 应用同时配置 owner 邮箱 OTP Allow 和仅指定 Agent Token 的 Service Auth。Worker 统一验证 ACCESS_AUD，再以已验 type/sub/email/common_name 互斥分类：管理 human-only，Agent service-only：普通身份只读，导入 allowlist 身份可受控创建训练、缺失动作和身体测量，混合/未知拒绝。旧双 AUD 不读取，无静默回退；可选 ACCESS_SERVICE_TOKEN_IDS 限制 Client ID。步骤及官方证据见 [部署说明](docs/deployment.md#单-aud-身份与真实-access-验收)。私有原 human AUD 可作为单 AUD 来源，不在公共文件列值。
 
 历史单 AUD 实现轮完整运行 typecheck、lint、format、format:check、build、50 个 TS 测试、55 个 workerd/D1 测试及 27 个 Python unittest 均通过。新增合成签名 JWT 测试覆盖身份混淆与跨入口拒绝；workerd app.request 走真实 HTTP 路由/认证/jose 远程 JWKS 流程，仅 mock 公钥传输，不 mock authenticate。初次测试类型错误已修复。该轮测试并非真实边缘、浏览器或 OTP 验收。后续首次部署轮另通过生产 build/dry-run、typecheck、lint、50 项 TS 与 55 项集成测试；已授权创建独立 D1 和发布 Custom Domain，未改 Access 策略。根 Wrangler 保留本地环境，真实生产绑定仅在被忽略的私有配置。
 
@@ -67,7 +77,7 @@ git diff --check
 
 ## 导出、恢复与 Skill
 
-设置页提供 JSON 和三个 CSV 数据集下载。JSON 包含草稿、归档动作、ID/历史快照及全部备注；CSV 用于查阅，不是完整恢复格式。导出在一个 D1 batch 读取一致视图，150000 行/20 MiB 保守预算（文本字节加每行 2 KiB）及最终字节检查；超限 413 并引导受控备份，不提供截断附件。
+设置页提供 JSON 和四个 CSV 数据集下载。JSON 包含身体测量、草稿、归档动作、ID/历史快照及全部备注；CSV 用于查阅，不是完整恢复格式。导出在一个 D1 batch 读取一致视图，150000 行/20 MiB 保守预算（文本字节加每行 2 KiB）及最终字节检查；超限 413 并引导受控备份，不提供截断附件。
 
 ```sh
 # 将设置页下载的 JSON 放到被忽略的 backups/，目标文件必须不存在。
@@ -115,13 +125,17 @@ HEALTHWORKER_BASE_URL=http://127.0.0.1:5173 \
 
 从 Skill 到 MCP Connector 的完整落地记录：为什么 skill 路线不作为网页端 plugin 入口、MCP 端的协议/认证/工具设计、对 ChatGPT 的硬性要求（SSE 响应、工具元数据、版本回显）、Cloudflare 边缘的三个拦截点与修复、三层证据排障法与凭据交付纪律。见 [docs/chatgpt-connector-guide.md](docs/chatgpt-connector-guide.md)。
 
-## MCP 服务器（设计 2.1 / 2.2）
+## MCP 服务器（设计 2.5）
 
-新增独立 Worker `mcp/`（healthworker-mcp）：为 ChatGPT 等外部客户端提供 MCP Streamable HTTP 入口，避免把 Access 凭据放进 skill、对话或前端。9 个工具：7 个只读（metadata/动作搜索/训练列表/训练详情/三类统计）映射现有 Agent API GET，2 个 **create-only** 写入（create_workout/create_exercise，与导入白名单身份权限一致，内容哈希幂等键，ChatGPT 对写操作要求用户确认）；无更新/删除/归档/管理工具，训练备注永不返回；上游 Access 凭据与路径令牌均为 Worker Secret（命令行不明文）。准入 = 连接 URL 内嵌的不可猜测路径令牌（常量时间比较，错误一律 404）；在当前导入 Token 配置下，持有 URL 即拥有当前 9 工具面（含 create-only），必须按凭证保管。重定向一律拒绝，凭据不外跟随。测试含官方 SDK 客户端经真实 TCP 的兼容性套件。2026-10-24 用户已在 ChatGPT 网页端实际使用。协议细节与安全边界见 design.md §9.6 / §9.6.1；报告见 docs/reviews/2026-09-16-mcp-worker-review.md。
+独立 Worker `healthworker-mcp` 提供 8 个读取工具和 3 个仅新增的写入工具。连接 URL 含路径令牌，持有者可调用服务身份获授权的工具，包括按需读取备注。请妥善保管 URL。Access 凭据和路径令牌存为 Worker Secret。
 
-## 受控导入增量（1.8 / 2.0）
+2026-10-24 已验证的旧版共有 9 个工具，训练备注可写入，但 MCP 查询未开放返回选项。新版加入两项身体测量工具，也开放了训练备注查询。详见[连接器指南](docs/chatgpt-connector-guide.md)。
 
-单 AUD 保持；默认 service 只读，精确 ACCESS_IMPORT_TOKEN_IDS 授权的已验 service 增加 metadata capabilities `exercises:create` 与 `workouts:create`，仅 POST `/api/agent/v1/exercises` 与 `/api/agent/v1/workouts`。总体 ACCESS_SERVICE_TOKEN_IDS 仍先检查。空/非法导入配置 fail closed，未配置不授权。human 管理入口不接受任何 service；所有 Agent PUT/PATCH/DELETE、POST settings/export/未知路径拒绝。读取命令仍为严格 GET 白名单。OpenAPI 允许文档出现条件 POST /workouts 与 /exercises，绝不执行文档中的任意 URL。
+## 受控创建
+
+主服务在身份验证后检查 `ACCESS_IMPORT_TOKEN_IDS`。只有名单内的服务身份拥有 `exercises:create`、`workouts:create` 和 `body-measurements:create`。未配置时 Agent 只读。所有 Agent 均无编辑、删除、设置或导出权限。
+
+`create_body_measurement` 要求每次独立测量使用新的 `idempotencyKey`。重试同一条记录时保持参数和 key 不变，重放窗口为 24 小时。
 
 缺失动作在批量 JSON `exercises` 列表中声明（客户端选定稳定 UUID + 完整拟定语义），计划阶段列出待审批表；用户确认计划后由导入身份先创建动作、再创建训练（同名/指定 UUID 冲突/同 key 异正文 409，动作失败即停、后续训练 not_attempted）。Agent 创建固定非内置、未归档，不修改、归档或删除任何动作，也不更新/删除历史训练。
 

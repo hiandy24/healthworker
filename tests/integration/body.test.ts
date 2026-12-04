@@ -185,6 +185,33 @@ it('rejects cross-origin writes and Agent attempts to edit or delete', async () 
   expect(await list('?from=2024-07-01&to=2024-07-02')).toEqual([data]);
 });
 
+it('requires explicit Agent opt-in to return measurement notes', async () => {
+  const input = {
+    localDate: '2024-10-03',
+    bodyFatPercent: 16.5,
+    notes: 'Synthetic measurement context',
+  };
+  const { data } = bodyResponseSchema.parse(await (await create(input)).json());
+  const range = '?from=2024-10-03&to=2024-10-04';
+  const query = origin + '/api/agent/v1/body-measurements' + range;
+  for (const option of ['', '&includeNotes=false', '&includeNotes=true']) {
+    const response = await SELF.fetch(query + option);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const result = await response.json();
+    const include = option === '&includeNotes=true';
+    expect(bodyListSchema.parse(result).data).toEqual([
+      { ...data, notes: include ? input.notes : null },
+    ]);
+    if (!include) expect(JSON.stringify(result)).not.toContain(input.notes);
+  }
+  for (const invalid of ['', '1', 'TRUE', 'true&includeNotes=false'])
+    expect((await SELF.fetch(query + '&includeNotes=' + invalid)).status).toBe(
+      400,
+    );
+  expect(await list(range)).toEqual([data]);
+});
+
 it('rejects a dense range instead of silently truncating the trend', async () => {
   await binding.DB.prepare(
     `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2001)

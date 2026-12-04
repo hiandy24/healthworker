@@ -82,6 +82,9 @@ export const bodyQuerySchema = z.strictObject({
   from: localDateSchema.optional(),
   to: localDateSchema.optional(),
 });
+export const agentBodyQuerySchema = bodyQuerySchema.extend({
+  includeNotes: z.enum(['true', 'false']).default('false'),
+});
 export const bodyListSchema = z.object({
   data: z.array(bodyMeasurementSchema).max(BODY_LIMIT),
   meta: z.object({

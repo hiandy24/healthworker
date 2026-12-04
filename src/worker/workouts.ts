@@ -656,7 +656,7 @@ export function workoutRoutes(agent: boolean) {
       responses: {
         201: json(
           workoutResponseSchema,
-          'Atomic creation or original data within 24h replay; meta.replayed marks replay and meta.requestId matches the current X-Request-Id',
+          'Atomic creation or 24h replay. Agent responses redact notes at all levels. Use GET with includeNotes=true to read them.',
         ),
         ...errors,
       },
@@ -668,7 +668,10 @@ export function workoutRoutes(agent: boolean) {
         requestId: c.get('requestId'),
       });
       c.header('ETag', `"${response.data.version}"`);
-      return c.json(response, 201);
+      return c.json(
+        agent ? { ...response, data: redact(response.data) } : response,
+        201,
+      );
     },
   );
   if (agent) return api;

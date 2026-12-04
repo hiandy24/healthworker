@@ -146,9 +146,9 @@ describe('protocol surface', () => {
     const payload = JSON.parse(
       body.slice('event: message\ndata: '.length, body.indexOf('\n\n')),
     );
-    expect(payload.result.tools).toHaveLength(9);
+    expect(payload.result.tools).toHaveLength(11);
   });
-  it('lists the seven read tools plus two create-only tools', async () => {
+  it('lists the eight read tools plus three create-only tools', async () => {
     const { result } = await json(
       await post('{"jsonrpc":"2.0","id":5,"method":"tools/list"}'),
     );
@@ -165,6 +165,8 @@ describe('protocol surface', () => {
       'get_cardio_stats',
       'create_workout',
       'create_exercise',
+      'list_body_measurements',
+      'create_body_measurement',
     ]);
     for (const tool of result?.tools as {
       name: string;
@@ -175,8 +177,11 @@ describe('protocol surface', () => {
     }[]) {
       expect(tool.title.length).toBeGreaterThan(0);
       expect(tool.outputSchema).toMatchObject({ type: 'object' });
-      const createOnly =
-        tool.name === 'create_workout' || tool.name === 'create_exercise';
+      const createOnly = [
+        'create_workout',
+        'create_exercise',
+        'create_body_measurement',
+      ].includes(tool.name);
       expect(tool.annotations).toMatchObject({
         readOnlyHint: !createOnly,
         destructiveHint: false,
