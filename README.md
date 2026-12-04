@@ -28,7 +28,7 @@
 - M2：动作库、混合训练 CRUD、历史/详情/复制、D1 原子保存、幂等与 If-Match 并发保护；本地草稿独立 UUID，每个 document 独立存储 key，显式恢复复制不删除源草稿；提交不确定时重放原正文/key，不重复创建。
 - M3：summary/strength/cardio 共享统计服务，总览与 Recharts 趋势、范围/质量信息/明细表。缺失不当零，容量按单动作快照，配速按同项目/同 basis 总量比。
 - M4：设置及首次时区确认、JSON/CSV 附件导出、新本地 SQLite 恢复脚本、默认只读、授权后受控创建的 Agent CLI/Skill。
-- MCP（2.1/2.2）：独立 `healthworker-mcp`，9 工具（7 只读 + 2 create-only）；用户已在 ChatGPT 网页端实际使用（2026-10-24）。
+- 2026-12-04 已发布设计 2.5 对应的 MCP 服务，共 11 个工具（8 个只读、3 个仅新增）。Skill 更新与客户端工具列表刷新是独立操作。
 
 **已首次生产部署至 <https://health.tokenflare.top>（2026-09-14 UTC）；M5 部分完成。** 独立生产 D1 已应用 0000–0002 迁移；首次部署时仅初始化 3 条内置动作、训练为 0，当前生产数据已可经网页端与 MCP 正常读取（个人训练明细不写入公共文档）。公共 DNS/TLS 可用，无凭证页面、人类/Agent/未知 API 均真实返回 Access 302；远端 workers.dev / preview 已关闭。ChatGPT 网页端 MCP 使用已由用户实测（2026-10-24）；OTP 登录和 Service Token 身份隔离、完整 GUI/真机、p95 性能仍待验收。 本地 mock、独立代码 review 与自动测试不是真实 Access、全 GUI 或真机验收。metadata 的旧 milestone=M1 仅保留兼容；实际能力以 capabilities 为准，不代表阶段验收完成。独立 review 与修复证据见 [M2](docs/reviews/m2.md)、[M3](docs/reviews/m3.md)、[M4](docs/reviews/m4.md)。
 
