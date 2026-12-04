@@ -155,7 +155,7 @@ export function Settings() {
       )}
       <Alert title="仅人类管理入口">
         完整 JSON
-        包含训练备注和归档动作，属于敏感个人数据。下载保存在你的设备，不上传外部服务。Agent
+        包含身体测量、备注和归档动作，属于敏感个人数据。下载保存在你的设备，不上传外部服务。Agent
         无设置或导出权限。
       </Alert>
       <Select
@@ -167,6 +167,7 @@ export function Settings() {
           { value: 'workouts', label: '训练' },
           { value: 'strengthSets', label: '力量组' },
           { value: 'cardioRecords', label: '有氧记录' },
+          { value: 'bodyMeasurements', label: '身体测量' },
         ]}
       />
       <Group>

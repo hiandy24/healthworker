@@ -182,18 +182,22 @@ function DetailTable({
     </Table.ScrollContainer>
   );
 }
-function Chart({
+export function Chart({
   data,
   field,
   label,
   dateKey = 'localDate',
   bar = false,
+  autoScale = false,
+  header,
 }: {
   data: Record<string, unknown>[];
   field: string;
   label: string;
   dateKey?: string;
   bar?: boolean;
+  autoScale?: boolean;
+  header?: React.ReactNode;
 }) {
   if (!data.length)
     return (
@@ -201,13 +205,15 @@ function Chart({
     );
   return (
     <Paper withBorder p="md">
-      <Text fw={600} mb="sm">
-        {label}
-      </Text>
+      {header ?? (
+        <Text fw={600} mb="sm">
+          {label}
+        </Text>
+      )}
       <div
         role="img"
-        aria-label={`${label}，${data.length} 个数据点，精确值见下方明细表。`}
-        style={{ width: '100%', height: 260, minWidth: 0 }}
+        aria-label={`${label}，${data.filter((point) => point[field] != null).length} 个数据点，精确值见下方明细${header ? '记录' : '表'}。`}
+        style={{ width: '100%', height: autoScale ? 200 : 260, minWidth: 0 }}
       >
         <ResponsiveContainer width="100%" height="100%">
           {bar ? (
@@ -232,7 +238,10 @@ function Chart({
             <LineChart data={data} accessibilityLayer>
               <CartesianGrid strokeDasharray="3 3" />
               <XAxis dataKey={dateKey} stroke="var(--mantine-color-dimmed)" />
-              <YAxis stroke="var(--mantine-color-dimmed)" />
+              <YAxis
+                domain={[autoScale ? 'auto' : 0, 'auto']}
+                stroke="var(--mantine-color-dimmed)"
+              />
               <Tooltip
                 contentStyle={{
                   background: 'var(--mantine-color-body)',

@@ -10,28 +10,33 @@ import {
   workoutEntries,
   strengthSets,
   cardioRecords,
+  bodyMeasurements,
 } from './db/schema';
 import {
-  backupSchema,
+  currentBackupSchema,
+  type ExportDataset,
   exportQuerySchema,
   EXPORT_LIMITS,
   type Backup,
 } from '../shared/backup';
 import { gramsToKg } from '../shared/units';
+import { bodyMeasurementSchema } from '../shared/body';
 import { errorSchema } from '../shared/contracts';
 export class ExportLimitError extends Error {}
-export async function exportBackup(binding: D1Database): Promise<Backup> {
+export async function exportBackup(
+  binding: D1Database,
+): Promise<z.infer<typeof currentBackupSchema>> {
   const db = drizzle(binding);
   // Size and count gates are repeated within the same read transaction. Each select
   // returns zero rows when the complete snapshot exceeds the production bound.
-  const rowCount = `(SELECT count(*) FROM settings)+(SELECT count(*) FROM exercises)+(SELECT count(*) FROM workouts)+(SELECT count(*) FROM workout_entries)+(SELECT count(*) FROM strength_sets)+(SELECT count(*) FROM cardio_records)`;
+  const rowCount = `(SELECT count(*) FROM settings)+(SELECT count(*) FROM exercises)+(SELECT count(*) FROM workouts)+(SELECT count(*) FROM workout_entries)+(SELECT count(*) FROM strength_sets)+(SELECT count(*) FROM cardio_records)+(SELECT count(*) FROM body_measurements)`;
   // Text is the dominant variable-width payload. Include all JSON/notes and a
   // conservative 2KiB per row structural allowance before materializing it.
-  const textBytes = `(SELECT coalesce(sum(length(CAST(coalesce(notes,'') AS BLOB))),0) FROM workouts)+(SELECT coalesce(sum(length(CAST(coalesce(notes,'')||exercise_name_snapshot||measurement_snapshot AS BLOB))),0) FROM workout_entries)+(SELECT coalesce(sum(length(CAST(coalesce(notes,'') AS BLOB))),0) FROM strength_sets)+(SELECT coalesce(sum(length(CAST(name||aliases||muscle_groups||coalesce(equipment,'') AS BLOB))),0) FROM exercises)`;
+  const textBytes = `(SELECT coalesce(sum(length(CAST(coalesce(notes,'') AS BLOB))),0) FROM workouts)+(SELECT coalesce(sum(length(CAST(coalesce(notes,'')||exercise_name_snapshot||measurement_snapshot AS BLOB))),0) FROM workout_entries)+(SELECT coalesce(sum(length(CAST(coalesce(notes,'') AS BLOB))),0) FROM strength_sets)+(SELECT coalesce(sum(length(CAST(name||aliases||muscle_groups||coalesce(equipment,'') AS BLOB))),0) FROM exercises)+(SELECT coalesce(sum(length(CAST(coalesce(notes,'') AS BLOB))),0) FROM body_measurements)`;
   const permitted = sql.raw(
     `(${rowCount})<=${EXPORT_LIMITS.rows} AND (${textBytes})+(${rowCount})*2048<=${EXPORT_LIMITS.bytes}`,
   );
-  const [gate, preferences, actions, sessions, entries, sets, cardio] =
+  const [gate, preferences, actions, sessions, entries, sets, cardio, body] =
     await db.batch([
       db.select({ allowed: permitted }).from(sql`(SELECT 1)`),
       db.select().from(settings).where(permitted),
@@ -52,13 +57,23 @@ export async function exportBackup(binding: D1Database): Promise<Backup> {
         .from(cardioRecords)
         .where(permitted)
         .orderBy(cardioRecords.entryId),
+      db
+        .select()
+        .from(bodyMeasurements)
+        .where(permitted)
+        .orderBy(
+          bodyMeasurements.localDate,
+          bodyMeasurements.localTime,
+          bodyMeasurements.createdAt,
+          bodyMeasurements.id,
+        ),
     ]);
   if (!gate[0]?.allowed)
     throw new ExportLimitError(
       '完整备份超过150000行或20MiB保守大小预算，请使用受控数据库备份；未截断',
     );
-  const result = backupSchema.parse({
-    schemaVersion: '1',
+  const result = currentBackupSchema.parse({
+    schemaVersion: '2',
     definitionsVersion: '1',
     exportedAt: new Date().toISOString(),
     settings: preferences[0] ?? null,
@@ -74,6 +89,7 @@ export async function exportBackup(binding: D1Database): Promise<Backup> {
       };
     }),
     cardioRecords: cardio,
+    bodyMeasurements: body,
   });
   if (
     new TextEncoder().encode(JSON.stringify(result)).byteLength >
@@ -82,10 +98,14 @@ export async function exportBackup(binding: D1Database): Promise<Backup> {
     throw new ExportLimitError('完整备份超过20MiB，未截断');
   return result;
 }
-export function backupCsv(
-  backup: Backup,
-  dataset: 'workouts' | 'strengthSets' | 'cardioRecords',
-): string {
+export function backupCsv(backup: Backup, dataset: ExportDataset): string {
+  if (dataset === 'bodyMeasurements') {
+    if (backup.schemaVersion !== '2') throw new Error('旧版备份不包含身体测量');
+    return renderCsv(
+      backup.bodyMeasurements,
+      bodyMeasurementSchema.keyof().options,
+    );
+  }
   const entryMap = new Map(backup.entries.map((e) => [e.id, e]));
   const rows =
     dataset === 'workouts'
@@ -153,6 +173,9 @@ export function backupCsv(
             'deviceCaloriesKcal',
             'entryNotes',
           ];
+  return renderCsv(rows, columns);
+}
+function renderCsv(rows: object[], columns: string[]): string {
   // Library handles RFC CSV quoting and spreadsheet formula escaping, including
   // tab/CR and full-width operators. A leading apostrophe is display-only export.
   const output = stringify(rows, {
@@ -190,9 +213,9 @@ export function exportRoutes() {
       responses: {
         200: {
           description:
-            'Attachment: full versioned JSON or CSV dataset (default workouts). All rows including drafts, archives and notes. 150000 row/20MiB conservative budget; no truncation. No credentials/idempotency records.',
+            'Attachment: full schemaVersion 2 JSON or CSV dataset (default workouts). All rows including drafts, archives, body measurements and notes. 150000 row/20MiB conservative budget; no truncation. No credentials/idempotency records.',
           content: {
-            'application/json': { schema: backupSchema },
+            'application/json': { schema: currentBackupSchema },
             'text/csv': { schema: z.string() },
           },
         },

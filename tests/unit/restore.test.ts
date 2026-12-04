@@ -261,4 +261,92 @@ it('restores a synthetic versioned backup to new local SQLite preserving IDs ref
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}, 30_000); // This compatibility matrix launches a Python process for each case.
+
+it('restores v2 body measurements independently of workouts and rejects malformed or lossy versions', () => {
+  const now = '2026-01-04T00:00:00Z';
+  const row = {
+    id: crypto.randomUUID(),
+    localDate: '2026-01-03',
+    localTime: '08:15',
+    weightKg: 61.25,
+    bodyFatPercent: 18.5,
+    waistCm: null,
+    skeletalMuscleKg: 27,
+    bodyFatMethod: 'bia',
+    notes: '合成测量',
+    version: 3,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const v1 = {
+    schemaVersion: '1',
+    definitionsVersion: '1',
+    exportedAt: now,
+    settings: null,
+    exercises: [],
+    workouts: [],
+    entries: [],
+    strengthSets: [],
+    cardioRecords: [],
+  };
+  const backup = { ...v1, schemaVersion: '2', bodyMeasurements: [row] };
+  const root = mkdtempSync(join(tmpdir(), 'healthworker-restore-body-'));
+  const input = join(root, 'backup.json'),
+    target = join(root, 'new.sqlite');
+  const restore = (value: unknown) => {
+    writeFileSync(input, JSON.stringify(value));
+    return spawnSync('python3', [
+      resolve('scripts/restore-local.py'),
+      input,
+      '--new-local-db',
+      target,
+    ]);
+  };
+  try {
+    for (const invalid of [
+      { ...v1, bodyMeasurements: [row] },
+      { ...v1, schemaVersion: '2' },
+      { ...backup, bodyMeasurements: [row, row] },
+      ...[
+        { weightKg: true },
+        { bodyFatPercent: '18' },
+        { bodyFatPercent: 100 },
+        { skeletalMuscleKg: 100 },
+        { bodyFatPercent: null },
+        {
+          weightKg: null,
+          skeletalMuscleKg: null,
+          bodyFatPercent: null,
+          bodyFatMethod: null,
+        },
+        { localDate: '2026-02-30' },
+        { localDate: '9999-12-31' },
+        { localTime: '24:00' },
+        { version: 0 },
+        { notes: 17 },
+      ].map((change) => ({
+        ...backup,
+        bodyMeasurements: [{ ...row, ...change }],
+      })),
+    ]) {
+      expect(backupSchema.safeParse(invalid).success).toBe(false);
+      expect(restore(invalid).status).toBe(1);
+      expect(existsSync(target)).toBe(false);
+    }
+    expect(backupSchema.parse(backup)).toEqual(backup);
+    expect(restore(backup).status).toBe(0);
+    const restored = execFileSync(
+      'python3',
+      [
+        '-c',
+        "import json,sqlite3,sys; print(json.dumps(sqlite3.connect(sys.argv[1]).execute('SELECT id,local_date,local_time,weight_kg,body_fat_percent,waist_cm,skeletal_muscle_kg,body_fat_method,notes,version,created_at,updated_at FROM body_measurements').fetchone()))",
+        target,
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(JSON.parse(restored)).toEqual(Object.values(row));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

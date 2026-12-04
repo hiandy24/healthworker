@@ -5,6 +5,8 @@ import { workoutRoutes } from './workouts';
 import { statsRoutes } from './stats';
 import { settingsRoutes, readSettings } from './settings';
 import { exportRoutes } from './export';
+import { bodyRoutes } from './body';
+import { WriteError } from './writes';
 import {
   errorSchema,
   metadataSchema,
@@ -188,7 +190,7 @@ for (const prefix of ['/api/v1', '/api/agent/v1']) {
                 ? c.get('canImport') === true
                   ? ['exercises:create', 'workouts:create']
                   : []
-                : ['settings', 'export']),
+                : ['settings', 'export', 'body-measurements']),
             ] as (
               | 'metadata'
               | 'openapi'
@@ -197,6 +199,7 @@ for (const prefix of ['/api/v1', '/api/agent/v1']) {
               | 'stats'
               | 'settings'
               | 'export'
+              | 'body-measurements'
               | 'exercises:create'
               | 'workouts:create'
             )[],
@@ -223,6 +226,7 @@ for (const prefix of ['/api/v1', '/api/agent/v1']) {
   api.route('/', workoutRoutes(prefix.includes('agent')));
   api.route('/', statsRoutes());
   if (!prefix.includes('agent')) {
+    api.route('/', bodyRoutes());
     api.route('/', settingsRoutes());
     api.route('/', exportRoutes());
   }
@@ -249,6 +253,14 @@ app.notFound((c) =>
   ),
 );
 app.onError((error, c) => {
+  if (error instanceof WriteError)
+    return c.json(
+      {
+        error: { code: error.code, message: error.message },
+        requestId: c.get('requestId'),
+      },
+      error.status,
+    );
   if ('status' in error && error.status === 400)
     return c.json(
       {

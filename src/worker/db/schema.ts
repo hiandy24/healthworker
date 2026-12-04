@@ -8,6 +8,7 @@ import {
   uniqueIndex,
   check,
 } from 'drizzle-orm/sqlite-core';
+import { bodyFatMethods } from '../../shared/body';
 import type { z } from 'zod';
 import type { measurementSchema } from '../../shared/contracts';
 const audit = () => ({
@@ -259,6 +260,47 @@ export const idempotencyKeys = sqliteTable(
     check(
       'idempotency_response',
       sql`json_valid(${t.responseBody}) AND ${t.responseStatus} BETWEEN 200 AND 299 AND ${t.expiresAt}>${t.createdAt}`,
+    ),
+  ],
+);
+
+export const bodyMeasurements = sqliteTable(
+  'body_measurements',
+  {
+    id: text('id').primaryKey().notNull(),
+    localDate: text('local_date').notNull(),
+    localTime: text('local_time'),
+    weightKg: real('weight_kg'),
+    bodyFatPercent: real('body_fat_percent'),
+    waistCm: real('waist_cm'),
+    skeletalMuscleKg: real('skeletal_muscle_kg'),
+    bodyFatMethod: text('body_fat_method', {
+      enum: bodyFatMethods,
+    }),
+    notes: text('notes'),
+    ...audit(),
+  },
+  (t) => [
+    index('body_date_time').on(t.localDate, t.localTime, t.createdAt, t.id),
+    check(
+      'body_local',
+      sql`${t.localDate} BETWEEN '1900-01-01' AND '9999-12-30' AND date(${t.localDate},'+0 days') IS ${t.localDate} AND (${t.localTime} IS NULL OR (${t.localTime} GLOB '[0-2][0-9]:[0-5][0-9]' AND ${t.localTime}<'24:00'))`,
+    ),
+    check(
+      'body_present',
+      sql`coalesce(${t.weightKg},${t.bodyFatPercent},${t.waistCm},${t.skeletalMuscleKg}) IS NOT NULL`,
+    ),
+    check(
+      'body_sizes',
+      sql`(${t.weightKg} IS NULL OR (${t.weightKg}>0 AND ${t.weightKg}<=1000)) AND (${t.waistCm} IS NULL OR (${t.waistCm}>0 AND ${t.waistCm}<=1000)) AND (${t.skeletalMuscleKg} IS NULL OR (${t.skeletalMuscleKg}>0 AND ${t.skeletalMuscleKg}<=coalesce(${t.weightKg},1000)))`,
+    ),
+    check(
+      'body_fat',
+      sql`(${t.bodyFatPercent} IS NULL OR (${t.bodyFatPercent}>0 AND ${t.bodyFatPercent}<100)) AND (${t.bodyFatMethod} IS NULL OR (${t.bodyFatPercent} IS NOT NULL AND ${t.bodyFatMethod} IN ('bia','dxa','skinfold','other')))`,
+    ),
+    check(
+      'body_meta',
+      sql`typeof(${t.version})='integer' AND ${t.version}>0 AND (${t.notes} IS NULL OR length(${t.notes})<=4000)`,
     ),
   ],
 );

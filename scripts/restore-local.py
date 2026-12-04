@@ -17,13 +17,17 @@ import sqlite3
 import sys
 
 LIMIT = 20 * 1024 * 1024
-TABLES = {
+TABLES_V1 = {
     'settings': ('settings', ['id', 'timezone', 'locale', 'unitSystem', 'theme', 'version', 'createdAt', 'updatedAt']),
     'exercises': ('exercises', ['id', 'name', 'aliases', 'kind', 'equipment', 'muscleGroups', 'measurementMode', 'resistanceMode', 'loadConvention', 'repConvention', 'volumeMultiplier', 'cardioCategory', 'isBuiltin', 'archivedAt', 'version', 'createdAt', 'updatedAt']),
     'workouts': ('workouts', ['id', 'startedAt', 'timezone', 'localDate', 'status', 'durationSeconds', 'notes', 'version', 'createdAt', 'updatedAt']),
     'entries': ('workout_entries', ['id', 'workoutId', 'exerciseId', 'position', 'kind', 'exerciseNameSnapshot', 'measurementSnapshot', 'notes']),
     'strengthSets': ('strength_sets', ['id', 'entryId', 'position', 'setType', 'completed', 'reps', 'durationSeconds', 'loadKg', 'assistanceKg', 'effortType', 'effortValue', 'notes']),
     'cardioRecords': ('cardio_records', ['id', 'entryId', 'completed', 'durationSeconds', 'durationBasis', 'distanceMeters', 'averageHeartRate', 'maxHeartRate', 'elevationGainMeters', 'inclinePercent', 'resistanceLevel', 'deviceCaloriesKcal']),
+}
+TABLES_V2 = {
+    **TABLES_V1,
+    'bodyMeasurements': ('body_measurements', ['id', 'localDate', 'localTime', 'weightKg', 'bodyFatPercent', 'waistCm', 'skeletalMuscleKg', 'bodyFatMethod', 'notes', 'version', 'createdAt', 'updatedAt']),
 }
 
 def snake(name):
@@ -40,14 +44,40 @@ def iso_instant(value, minimum_year=0):
         raise ValueError('Unsupported instant year')
     return parsed
 
+def validate_body_measurement(row):
+    if row['localDate'] > '9999-12-30':
+        raise ValueError('Measurement date outside queryable range')
+    identifier = uuid.UUID(row['id'])
+    if (str(identifier) != row['id'].lower() or
+        (identifier.version not in range(1, 9) and identifier.int != 0 and row['id'] != 'ffffffff-ffff-ffff-ffff-ffffffffffff')):
+        raise ValueError('Invalid measurement UUID')
+    time = row['localTime']
+    if time is not None and (not isinstance(time, str) or not re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', time)):
+        raise ValueError('Invalid local time')
+    weight, fat, waist, muscle = row['weightKg'], row['bodyFatPercent'], row['waistCm'], row['skeletalMuscleKg']
+    values = [x for x in (weight, fat, waist, muscle) if x is not None]
+    if not values or any(type(x) not in (int, float) or not 0 < x <= 1000 for x in values):
+        raise ValueError('Invalid body measurement')
+    if (fat is not None and fat >= 100) or (muscle is not None and weight is not None and muscle > weight):
+        raise ValueError('Invalid body composition')
+    method = row['bodyFatMethod']
+    if method is not None and (fat is None or method not in ('bia', 'dxa', 'skinfold', 'other')):
+        raise ValueError('Invalid body fat method')
+    notes, version = row['notes'], row['version']
+    if notes is not None and (not isinstance(notes, str) or len(notes) > 4000):
+        raise ValueError('Invalid measurement notes')
+    if type(version) not in (int, float) or not 1 <= version <= 2**53 - 1 or version % 1:
+        raise ValueError('Invalid measurement version')
+
 def validate_document(data):
-    if not isinstance(data, dict) or set(data) != {'schemaVersion', 'definitionsVersion', 'exportedAt', *TABLES}:
-        raise ValueError('Unknown backup shape')
-    if data['schemaVersion'] != '1' or data['definitionsVersion'] != '1':
+    if not isinstance(data, dict) or data.get('schemaVersion') not in ('1', '2') or data.get('definitionsVersion') != '1':
         raise ValueError('Unsupported backup version')
+    tables = TABLES_V1 if data['schemaVersion'] == '1' else TABLES_V2
+    if set(data) != {'schemaVersion', 'definitionsVersion', 'exportedAt', *tables}:
+        raise ValueError('Unknown backup shape')
     iso_instant(data['exportedAt'])
     total = 0
-    for key, (_, fields) in TABLES.items():
+    for key, (_, fields) in tables.items():
         rows = ([] if data[key] is None else [data[key]]) if key == 'settings' else data[key]
         if not isinstance(rows, list):
             raise ValueError('Invalid table array')
@@ -58,7 +88,7 @@ def validate_document(data):
             for field, value in row.items():
                 if field in ('startedAt', 'createdAt', 'updatedAt', 'archivedAt'):
                     if field != 'archivedAt' or value is not None:
-                        iso_instant(value, 1900 if key == 'workouts' else 0)
+                        iso_instant(value, 1900 if key in ('workouts', 'bodyMeasurements') else 0)
                 if field == 'localDate':
                     if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value, re.ASCII):
                         raise ValueError('Invalid local date')
@@ -71,11 +101,16 @@ def validate_document(data):
                     raise ValueError('Unexpected nested field')
     if total > 150000:
         raise ValueError('Too many rows')
-    for key in ('exercises', 'workouts', 'entries', 'strengthSets', 'cardioRecords'):
+    for key in tables:
+        if key == 'settings':
+            continue
         for row in data[key]:
             if not isinstance(row['id'], str):
                 raise ValueError('Invalid UUID type')
-            uuid.UUID(row['id'])
+            if key == 'bodyMeasurements':
+                validate_body_measurement(row)
+            else:
+                uuid.UUID(row['id'])
             for field in ('workoutId', 'exerciseId', 'entryId'):
                 if field in row:
                     if not isinstance(row[field], str):
@@ -146,6 +181,7 @@ def validate_document(data):
                 samples = sets if entry['kind'] == 'strength' else cardio
                 if not samples or any(not sample['completed'] for sample in samples):
                     raise ValueError('Completed workout has incomplete children')
+    return tables
 
 def restore(source, target):
     source = Path(source).resolve()
@@ -153,7 +189,7 @@ def restore(source, target):
     if source.stat().st_size > LIMIT:
         raise ValueError('Backup exceeds 20MiB')
     data = json.loads(source.read_text(encoding='utf-8'), parse_constant=lambda _: (_ for _ in ()).throw(ValueError('Non-finite JSON number')))
-    validate_document(data)
+    tables = validate_document(data)
     # O_EXCL also rejects symlink targets; never open or overwrite an existing DB.
     fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     os.close(fd)
@@ -165,7 +201,7 @@ def restore(source, target):
         for migration in sorted(migrations.glob('*.sql')):
             connection.executescript(migration.read_text(encoding='utf-8'))
         with connection:
-            for key, (table, fields) in TABLES.items():
+            for key, (table, fields) in tables.items():
                 rows = ([] if data[key] is None else [data[key]]) if key == 'settings' else data[key]
                 columns = [snake(f) if f not in ('loadKg', 'assistanceKg') else ('load_grams' if f == 'loadKg' else 'assistance_grams') for f in fields]
                 query = f"INSERT INTO {table} ({','.join(columns)}) VALUES ({','.join('?' for _ in fields)})"

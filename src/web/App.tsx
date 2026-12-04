@@ -15,6 +15,7 @@ import {
   IconActivity,
   IconLayoutDashboard,
   IconBarbell,
+  IconScaleOutline,
   IconChartLine,
   IconSettings,
 } from '@tabler/icons-react';
@@ -26,6 +27,7 @@ import {
 } from 'react-router-dom';
 
 import { lazy, Suspense } from 'react';
+import { version } from '../../package.json';
 
 const WorkoutHistory = lazy(() =>
   import('./Workouts').then((m) => ({ default: m.WorkoutHistory })),
@@ -42,6 +44,7 @@ const Overview = lazy(() =>
 const Trends = lazy(() =>
   import('./Stats').then((m) => ({ default: m.Trends })),
 );
+const BodyMeasurements = lazy(() => import('./BodyMeasurements'));
 
 const ExerciseLibrary = lazy(() =>
   import('./Exercises').then((m) => ({ default: m.ExerciseLibrary })),
@@ -53,6 +56,7 @@ const Settings = lazy(() =>
 const navigation = [
   { path: '/', label: '总览', icon: IconLayoutDashboard },
   { path: '/workouts', label: '训练', icon: IconBarbell },
+  { path: '/body-measurements', label: '体重', icon: IconScaleOutline },
   { path: '/trends', label: '趋势', icon: IconChartLine },
   { path: '/settings', label: '设置', icon: IconSettings },
 ];
@@ -104,7 +108,9 @@ export function App() {
               HealthWorker
             </Text>
           </Group>
-          <Badge variant="light">本地开发 · M2–M4</Badge>
+          <Badge variant="light" tt="none">
+            v{version}
+          </Badge>
         </Group>
       </AppShell.Header>
       <AppShell.Navbar p="md">
@@ -146,6 +152,7 @@ export function App() {
               />
               <Route path="/exercises" element={<ExerciseLibrary />} />
               <Route path="/trends" element={<Trends />} />
+              <Route path="/body-measurements" element={<BodyMeasurements />} />
               <Route path="/settings" element={<Settings />} />
               <Route
                 path="*"

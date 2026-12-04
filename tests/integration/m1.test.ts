@@ -378,6 +378,8 @@ describe('protected API routing (A12/A13)', () => {
         ['GET', '/metadata'],
         ['GET', '/settings'],
         ['GET', '/export'],
+        ['GET', '/body-measurements'],
+        ['POST', '/body-measurements'],
         ['POST', '/workouts'],
         ['PATCH', '/settings'],
         ['PUT', '/workouts/00000000-0000-4000-8000-000000000001'],
@@ -490,6 +492,7 @@ describe('protected API routing (A12/A13)', () => {
       'stats',
       'settings',
       'export',
+      'body-measurements',
     ]);
   });
   it('uses independent OpenAPI surfaces', async () => {
@@ -526,6 +529,8 @@ describe('protected API routing (A12/A13)', () => {
               '/stats/summary',
               '/stats/strength',
               '/stats/cardio',
+              '/body-measurements',
+              '/body-measurements/{id}',
               '/settings',
               '/export',
             ],

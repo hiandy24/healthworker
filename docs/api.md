@@ -1,6 +1,6 @@
 # 当前 API 与数据字典
 
-实施基线为设计 1.8。机器契约由 `src/shared/{contracts,exercises,workouts,stats,settings,backup}.ts` 与 Worker 路由生成；受保护的 `/api/v1/openapi.json`、`/api/agent/v1/openapi.json` 是各自接口面，不维护另一份静态 OpenAPI。详细统计字段见 [Skill 数据字典](../skills/healthworker/references/data-dictionary.md)。实现不等于生产或 GUI 验收完成。
+实施基线为设计 2.4。机器契约由 `src/shared/{contracts,exercises,workouts,body,stats,settings,backup}.ts` 与 Worker 路由生成；受保护的 `/api/v1/openapi.json`、`/api/agent/v1/openapi.json` 是各自接口面，不维护另一份静态 OpenAPI。详细统计字段见 [Skill 数据字典](../skills/healthworker/references/data-dictionary.md)。实现不等于生产或 GUI 验收完成。
 
 ## 接口面
 
@@ -14,6 +14,8 @@
 | `/workouts`                                          | GET、POST        | GET；仅导入身份 POST |
 | `/workouts/{id}`                                     | GET、PUT、DELETE | GET                  |
 | `/stats/summary`、`/stats/strength`、`/stats/cardio` | GET              | GET                  |
+| `/body-measurements`                                 | GET、POST        | 无                   |
+| `/body-measurements/{id}`                            | PUT、DELETE      | 无                   |
 | `/settings`                                          | GET、PATCH       | 无                   |
 | `/export`                                            | GET              | 无                   |
 
@@ -23,7 +25,7 @@
 
 ## Metadata
 
-apiVersion/schemaVersion/definitionsVersion 均为字符串 `1`。`milestone=M1` 仅保留为旧契约兼容标记，**不是当前功能范围或验收状态**；以 capabilities 与 review 记录判断。人类 capabilities 为 metadata/openapi/exercises/workouts/stats/settings/export；Agent 不含 settings/export；仅导入身份额外含 exercises:create 与 workouts:create。
+apiVersion/schemaVersion/definitionsVersion 均为字符串 `1`。`milestone=M1` 仅保留为旧契约兼容标记，**不是当前功能范围或验收状态**；以 capabilities 与 review 记录判断。人类 capabilities 为 metadata/openapi/exercises/workouts/stats/settings/export/body-measurements；Agent 不含 settings/export/body-measurements；仅导入身份额外含 exercises:create 与 workouts:create。
 
 units 为 kg/g/m/s/bpm；dateBasis=workout_local_date、rangeSemantics=[from,to)、weekStartsOn=monday、warmupDefault=exclude。timezone 读取设置，未持久化时虚拟 UTC，不代表用户确认；schema 为兼容仍允许 null。coverage 为全库训练/完成/草稿数及各自实际首末 localDate（无数据为 null），不是查询范围；authentication 为 access 或 local_mock。
 
@@ -37,6 +39,28 @@ units 为 kg/g/m/s/bpm；dateBasis=workout_local_date、rangeSemantics=[from,to)
 
 单训练最多 50 条目、每条 50 组、合计 300 组，备注各 4000 字符、请求 512 KiB（序列化 JSON 的 UTF-8 字节，客户端在冻结提交前预检，后端限制不放宽）。API 重量最多三位小数 kg，存储整数 g；null 不等于 0。完成训练不能包含未完成或计量不完整明细，草稿不计统计。
 
+## 身体测量
+
+`GET /body-measurements` 返回 `data` 数组和 `meta.{requestId,from,to}`。按 `localDate,localTime,createdAt,id` 降序，同日未填时间的排在已填时间的后面。这个顺序不表示未知时间的实际先后。按当地测量日期应用 `[from,to)`，默认近 28 个 UTC 日期。一个窗口最多 366 天、2000 条，超量请缩小范围。
+
+`POST /body-measurements` 要求 `Idempotency-Key`，返回 201。相同身份与 key 在 24 小时内重试会重放原始记录，改动正文会返回 409。示例正文如下。
+
+```json
+{ "localDate": "2026-01-03", "weightKg": 80.5 }
+```
+
+| 字段                              | 定义                                                                                 |
+| --------------------------------- | ------------------------------------------------------------------------------------ |
+| `localDate`、`localTime`          | 必填当地日历日期（1900-01-01 至 9999-12-30），可选当地钟表时间 HH:mm。没有时区转换。 |
+| `weightKg`、`skeletalMuscleKg`    | 体重、骨骼肌量，单位 kg。两者都有时骨骼肌量不能超过体重。                            |
+| `bodyFatPercent`、`bodyFatMethod` | 全身体脂率，18.5 表示 18.5%。有该读数时可附 `bia`、`dxa`、`skinfold` 或 `other`。    |
+| `waistCm`                         | 腰围，单位 cm。                                                                      |
+| `notes`                           | 可选文本，最多 4000 字符。                                                           |
+
+至少填一项读数，省略的选填项保存为 null。体脂率须大于 0 且小于 100，其他数值须大于 0 且不超过 1000。服务端生成 id、version、createdAt 和 updatedAt。
+
+`PUT /body-measurements/{id}` 全量替换，省略的选填项会清空。PUT 和 DELETE 都要求带引号的 `If-Match` 版本。缺版本返回 428，版本过期返回 412，记录不存在返回 404。该接口不进入训练统计或 Agent API。
+
 ## 统计
 
 summary 接受 from/to、granularity=day/week/month（默认 week）；strength 需 exerciseId，可 includeWarmup（默认 false）；cardio 可 category、durationBasis=elapsed/moving。三个接口只计完成父与完成明细，返回定义版本、范围、质量/缺失/排除计数。每次读取统计明细上限 10000，超限 422 STATS_RANGE_TOO_DENSE，要求缩小范围，绝不返回截断统计。
@@ -49,7 +73,7 @@ summary 接受 from/to、granularity=day/week/month（默认 week）；strength 
 
 GET settings 纯读；无行时虚拟 UTC/auto/zh-CN/metric、version=1、createdAt/updatedAt=1970-01-01T00:00:00.000Z。首次有效 PATCH（If-Match 1）才在 batch 中持久化并递增版本；错误版本不初始化。修改时区不重写历史 localDate。
 
-GET export 默认 format=json；CSV 使用 format=csv 与 dataset=workouts/strengthSets/cardioRecords（默认 workouts）；JSON 不接受 dataset。JSON 包含版本、导出时间、实际 settings 或 null、完整动作（含归档）、训练（含草稿）、entries/strengthSets/cardioRecords、ID/快照/备注，不含凭证与幂等技术表。CSV 使用 csv-stringify 转义与公式注入防护，重量单位 kg。
+GET export 默认 format=json；CSV 使用 format=csv 与 dataset=workouts/strengthSets/cardioRecords/bodyMeasurements（默认 workouts）；JSON 不接受 dataset。JSON 备份的 schemaVersion 为字符串 `2`，新增必填数组 `bodyMeasurements`。本地恢复兼容无该字段的版本 `1`。备份还包含导出时间、实际 settings 或 null、完整动作（含归档）、训练（含草稿）、entries/strengthSets/cardioRecords、ID/快照/备注，不含凭证与幂等技术表。CSV 使用 csv-stringify 转义与公式注入防护，重量单位 kg。
 
 一次 D1 读取 batch 保持一致视图。所有导出先受 150000 行与 20 MiB **保守预算**约束（文本字节加每行 2 KiB，可能在实际附件不足 20 MiB 时拒绝），另检查最终字节数；超限 413 EXPORT_TOO_LARGE，不静默截断，CSV 同样先通过完整快照预算。需更大备份时使用另行授权的受控数据库流程。
 

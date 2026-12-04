@@ -1,4 +1,5 @@
 import { z } from '@hono/zod-openapi';
+import { bodyMeasurementSchema } from './body';
 import { exerciseSchema } from './exercises';
 import { settingsSchema } from './settings';
 import {
@@ -30,25 +31,34 @@ export const backupCardioSchema = cardioReadSchema.safeExtend({
   id: z.string().uuid(),
   entryId: z.string().uuid(),
 });
-export const backupSchema = z
-  .strictObject({
-    schemaVersion: z.literal('1'),
-    definitionsVersion: z.literal('1'),
-    exportedAt: z.iso.datetime(),
-    settings: settingsSchema.nullable(),
-    exercises: z.array(exerciseSchema).max(EXPORT_LIMITS.rows),
-    workouts: z.array(backupWorkoutSchema).max(EXPORT_LIMITS.rows),
-    entries: z.array(backupEntrySchema).max(EXPORT_LIMITS.rows),
-    strengthSets: z.array(backupSetSchema).max(EXPORT_LIMITS.rows),
-    cardioRecords: z.array(backupCardioSchema).max(EXPORT_LIMITS.rows),
-  })
-  .superRefine((value, ctx) => {
+const backupV1 = z.strictObject({
+  schemaVersion: z.literal('1'),
+  definitionsVersion: z.literal('1'),
+  exportedAt: z.iso.datetime(),
+  settings: settingsSchema.nullable(),
+  exercises: z.array(exerciseSchema).max(EXPORT_LIMITS.rows),
+  workouts: z.array(backupWorkoutSchema).max(EXPORT_LIMITS.rows),
+  entries: z.array(backupEntrySchema).max(EXPORT_LIMITS.rows),
+  strengthSets: z.array(backupSetSchema).max(EXPORT_LIMITS.rows),
+  cardioRecords: z.array(backupCardioSchema).max(EXPORT_LIMITS.rows),
+});
+const backupV2 = backupV1.extend({
+  schemaVersion: z.literal('2'),
+  bodyMeasurements: z.array(bodyMeasurementSchema).max(EXPORT_LIMITS.rows),
+});
+export type Backup = z.infer<typeof backupV1> | z.infer<typeof backupV2>;
+const checkBackupRelationsAndLimits = z.superRefine<Backup>(
+  // Only v1 lacks this table. A missing v2 collection is an incomplete backup.
+  (value, ctx) => {
+    const measurements =
+      value.schemaVersion === '2' ? value.bodyMeasurements : [];
     const total =
       value.exercises.length +
       value.workouts.length +
       value.entries.length +
       value.strengthSets.length +
       value.cardioRecords.length +
+      measurements.length +
       (value.settings ? 1 : 0);
     if (total > EXPORT_LIMITS.rows)
       ctx.addIssue({ code: 'custom', message: '备份超过总行数上限' });
@@ -60,6 +70,7 @@ export const backupSchema = z
       value.entries,
       value.strengthSets,
       value.cardioRecords,
+      measurements,
     ])
       if (!unique(rows))
         ctx.addIssue({ code: 'custom', message: '备份包含重复ID' });
@@ -129,14 +140,28 @@ export const backupSchema = z
     for (const c of value.cardioRecords)
       if (entries.get(c.entryId)?.kind !== 'cardio')
         ctx.addIssue({ code: 'custom', message: '有氧引用无效' });
-  });
+  },
+);
+export const currentBackupSchema = backupV2.check(
+  checkBackupRelationsAndLimits,
+);
+export const backupSchema = z.discriminatedUnion('schemaVersion', [
+  backupV1.check(checkBackupRelationsAndLimits),
+  currentBackupSchema,
+]);
+const datasetSchema = z.enum([
+  'workouts',
+  'strengthSets',
+  'cardioRecords',
+  'bodyMeasurements',
+]);
+export type ExportDataset = z.infer<typeof datasetSchema>;
 export const exportQuerySchema = z
   .strictObject({
     format: z.enum(['json', 'csv']).default('json'),
-    dataset: z.enum(['workouts', 'strengthSets', 'cardioRecords']).optional(),
+    dataset: datasetSchema.optional(),
   })
   .refine(
     (v) => v.format === 'csv' || v.dataset === undefined,
     'dataset仅适用于CSV',
   );
-export type Backup = z.infer<typeof backupSchema>;
