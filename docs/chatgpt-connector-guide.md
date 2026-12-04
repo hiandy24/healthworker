@@ -5,7 +5,7 @@
 ## 1. 结论先行
 
 - **Skill 路线不作为网页端 plugin 方案**：普通 ChatGPT 网页对话不执行用户本机的 CLI；当时 Skill 的 python 执行环境在网页版实测 DNS 失败。2026-10 核对 OpenAI 文档：ChatGPT Work 的 code/shell 网络由 workspace/用户策略控制，普通网页 Chat 不暴露本地 sandbox，因此“把 CLI 塞进 Skill”既不稳定，也无法安全携带 Access Service Token；携带活体凭据的 Skill 包还会被 OpenAI 安全审查标记（"may request or misuse credentials / send data outside the expected workflow"）。
-- **MCP 连接器是当前路径**：MCP 连接由 ChatGPT 本体发起，不经用户 sandbox。把自建 API 封装成**远程 MCP 服务器**（Streamable HTTP），ChatGPT 通过自定义连接器直连。2026-10-24 用户在 ChatGPT 网页端验证了 9 个工具。下文的身体测量功能使工具增至 11 个，尚未发布。
+- **MCP 连接器是当前路径**：MCP 连接由 ChatGPT 本体发起，不经用户 sandbox。把自建 API 封装成**远程 MCP 服务器**（Streamable HTTP），ChatGPT 通过自定义连接器直连。2026-10-24 用户在 ChatGPT 网页端验证了 9 个工具。2026-12-04 已发布的服务端支持 11 个工具。更新 Skill 只更改 Agent 使用说明。若客户端仍显示 9 个工具，请刷新连接器并核对两个身体测量工具是否出现。
 - **密钥问题的根治**：连接 URL 内嵌不可猜测路径令牌，真正的上游凭据（Cloudflare Access Service Token）只存在于 MCP Worker 的 Secret 里，永远不进 ChatGPT、不进对话、不进技能包。
 - **2026-10 官方文档口径**：Plugin 由 skills + MCP server 组成；MCP 负责实时数据、认证、授权与受控操作，仅 instructions/resources 的插件可以只有 skills。Custom GPT 正在迁移到 plugins，custom actions 不会自动迁移，官方建议替换为 custom MCP server。参考 [Plugin architecture](https://developers.openai.com/plugins/concepts/plugins)、[MCP server](https://developers.openai.com/plugins/concepts/mcp-server)、[Moving custom GPTs to plugins](https://developers.openai.com/codex/migrate-custom-gpts)。
 - 最终架构：
