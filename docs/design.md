@@ -1,7 +1,7 @@
 # HealthWorker 完整设计方案
 
-- **文档版本**：2.5
-- **日期**：2026-12-04
+- **文档版本**：2.6
+- **日期**：2026-12-07
 - **状态**：实施基线。用户已认可总体方向，并授权整理完整方案、选择 UI 框架和建立仓库执行规则；本文细化第一版的默认实现约定。
 - **适用范围**：本仓库的前端、Worker 后端、D1 数据库、默认只读、受控创建 Agent API、Agent Skill、测试与部署。
 - **实现状态**：M2 记录 CRUD、独立 document 草稿与恢复/并发保护，M3 summary/strength/cardio 与 Recharts，M4 设置、导出、新本地 SQLite 恢复脚本与默认只读、受控创建 Skill 已实现。独立代码 review 与本地自动测试不等于完整 GUI/真实 Access 验收；2026-09-14 UTC 已首次生产部署至 https://health.tokenflare.top，首次部署时独立 D1 仅三条内置动作、无训练；DNS/TLS、无凭证 Access 拦截和备用入口关闭已实测。M5 部分完成，OTP/Service Token、完整 GUI/真机验收仍待办。具体证据与阻塞见 README、docs/deployment.md、docs/reviews/m2.md、m3.md、m4.md。
@@ -564,6 +564,8 @@ skills/healthworker/
 
 `skills/healthworker` 是可分发源目录，不声称该目录会被所有 Agent 平台自动发现。安装文档说明如何复制/链接到目标平台支持的 skill 目录，例如 `.agents/skills/healthworker`；不自动修改用户全局配置，不复制凭证。
 
+Gemini 使用独立的 MCP-only 分发变体 `skills/healthworker-gemini/SKILL.md`：只有技能说明，不引用本地 CLI 或凭证文件；两个循证知识文件在打包时从 `skills/healthworker/references/` 复制，保持单一来源。`scripts/package_skill.py` 校验 frontmatter 名称、拒绝凭证与脚本内容，并以固定时间戳和排序条目生成确定性 zip；安装步骤、验证与产物哈希见 [Gemini 安装说明](gemini-skill-packaging.md)。该变体不新增工具、API、数据库或权限，Agent 仍默认只读，仅精确授权身份可受控创建。
+
 ### 9.2 Skill 职责
 
 - 明确适用问题：训练历史、力量进展、训练频次、有氧趋势、身体测量及基于这些记录的分析。
@@ -793,6 +795,8 @@ D1 官方当前 Time Travel 保留期：Free 7 天、Workers Paid 30 天。上�
 | D10  | 标准命名 `AGENTS.md` 引用本设计                     | 确保仓库级 Agent 规则可被发现，避免大小写重复文件 |
 
 ### 变更记录
+
+- **2.6 / 2026-12-07（Gemini Skill 分发变体）**：新增 MCP-only 的 Gemini 技能包 `skills/healthworker-gemini/SKILL.md` 与确定性打包脚本 `scripts/package_skill.py`，安装文档见 [Gemini 安装说明](gemini-skill-packaging.md)。内容对齐 2.5 的 11 个 MCP 工具、身体测量和按需备注语义；不含本地 CLI、脚本或凭证，不新增 API、数据库、工具或权限，Agent 仍默认只读、创建需用户确认。旧 2026-10-28 手工包作废。
 
 - **2.5 发布流程** 用户授权设置 GitHub `main` 自动发布。仅主服务有构建触发器，校验并准备已审核的迁移 0003 后顺序发布主服务与 MCP。不启用 PR 发布，不修改身份或数据库绑定。见[部署说明](deployment.md#身体测量发布顺序)。
 
